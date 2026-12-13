@@ -18,6 +18,7 @@ import android.widget.OverScroller;
 final class PagedWorkspace extends ViewGroup {
     interface Listener {
         void onPageChanged(int page);
+        void onScrollFraction(float pagePosition);
         void onPullDownSearch();
     }
 
@@ -96,6 +97,14 @@ final class PagedWorkspace extends ViewGroup {
         }
         if (currentPage >= getChildCount()) currentPage = Math.max(0, getChildCount() - 1);
         scrollTo(currentPage * w, 0);
+    }
+
+    @Override
+    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        super.onScrollChanged(l, t, oldl, oldt);
+        if (listener != null && getWidth() > 0) {
+            listener.onScrollFraction((float) l / getWidth());
+        }
     }
 
     @Override

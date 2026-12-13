@@ -12,13 +12,16 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.StatFs;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -30,317 +33,278 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
-import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * Clean-room Liquid Glass widgets: Clock + Date, live Battery & RAM circular gauge,
- * monthly Calendar with today highlight, functional Quick Controls (real flashlight via
- * CameraManager, Wi-Fi panel, Bluetooth, Settings), and interactive Quick Notes.
+ * Clean-room Liquid Glass widgets designed for visual fidelity:
+ * - {@link WeatherWidgetView}: atmospheric sky-blue square widget with live Open-Meteo data.
+ * - {@link CalendarDayWidgetView}: dark charcoal-glass day card (red weekday + large light day).
+ * - {@link TodayOverviewCardView}: tall editorial-style dark glass card for the Today page.
+ * - {@link ClockWidgetView} & {@link BatteryWidgetView}: live clock and battery+RAM ring cards.
  */
 final class GlassWidgets {
+    private static final ExecutorService NET = Executors.newSingleThreadExecutor();
+    private static final long WEATHER_TTL_MS = 20 * 60 * 1000L;
+
     private GlassWidgets() { }
 
-    /** Square/compact Clock & Date glass widget with live ticking minute updates. */
-    static final class ClockWidgetView extends LinearLayout {
-        private final TextView weekdayView;
-        private final TextView timeView;
-        private final TextView dateView;
-        private final Handler handler = new Handler(Looper.getMainLooper());
-        private final Runnable tick = new Runnable() {
-            @Override
-            public void run() {
-                updateTime();
-                long now = System.currentTimeMillis();
-                long delay = 60_000L - (now % 60_000L) + 100L;
-                handler.postDelayed(this, delay);
-            }
-        };
+    /** Square sky-blue glass Weather widget with live Open-Meteo lookup (no API key). */
+    static final class WeatherWidgetView extends LinearLayout {
+        private final AppCatalog catalog;
+        private final GlassTheme theme;
+        private final TextView cityView;
+        private final TextView tempView;
+        private final TextView condView;
+        private final TextView rangeView;
+        private final TextView fallbackView;
+        private final LinearLayout dataBox;
 
-        ClockWidgetView(Context c, GlassTheme theme) {
+        WeatherWidgetView(Context c, GlassTheme theme, AppCatalog catalog) {
+            super(c);
+            this.catalog = catalog;
+            this.theme = theme;
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            setBackground(theme.weatherWidgetDrawable(this, 26));
+            int p = theme.dp(15);
+            setPadding(p, p, p, p);
+
+            dataBox = new LinearLayout(c);
+            dataBox.setOrientation(VERTICAL);
+            dataBox.setLayoutParams(new LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            cityView = new TextView(c);
+            cityView.setTextSize(14);
+            cityView.setTypeface(Typeface.DEFAULT_BOLD);
+            cityView.setTextColor(0xFFFFFFFF);
+            cityView.setSingleLine(true);
+            cityView.setEllipsize(TextUtils.TruncateAt.END);
+            dataBox.addView(cityView);
+
+            tempView = new TextView(c);
+            tempView.setTextSize(42);
+            tempView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            tempView.setTextColor(0xFFFFFFFF);
+            tempView.setIncludeFontPadding(false);
+            LayoutParams tlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = theme.dp(2);
+            dataBox.addView(tempView, tlp);
+
+            View spacer = new View(c);
+            dataBox.addView(spacer, new LayoutParams(1, 0, 1));
+
+            condView = new TextView(c);
+            condView.setTextSize(12.5f);
+            condView.setTypeface(Typeface.DEFAULT_BOLD);
+            condView.setTextColor(0xF0FFFFFF);
+            condView.setSingleLine(true);
+            condView.setEllipsize(TextUtils.TruncateAt.END);
+            dataBox.addView(condView);
+
+            rangeView = new TextView(c);
+            rangeView.setTextSize(11.5f);
+            rangeView.setTextColor(0xD8E0F2FE);
+            LayoutParams rlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = theme.dp(1);
+            dataBox.addView(rangeView, rlp);
+
+            fallbackView = new TextView(c);
+            fallbackView.setText(R.string.widget_weather_unavailable);
+            fallbackView.setTextSize(15);
+            fallbackView.setTypeface(Typeface.DEFAULT_BOLD);
+            fallbackView.setTextColor(0xCCE0F2FE);
+            fallbackView.setGravity(Gravity.CENTER);
+            fallbackView.setLineSpacing(0, 1.15f);
+
+            addView(dataBox);
+            addView(fallbackView, new LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            GlassTheme.attachSpringFeedback(this);
+            setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                promptCity(c);
+            });
+
+            renderSnapshot(catalog.cachedWeather());
+            refreshIfStale(false);
+        }
+
+        private void promptCity(Context c) {
+            EditText input = new EditText(c);
+            input.setHint(R.string.widget_weather_city_hint);
+            input.setText(catalog.weatherCity());
+            input.setSingleLine(true);
+            LinearLayout wrap = new LinearLayout(c);
+            int pad = theme.dp(20);
+            wrap.setPadding(pad, theme.dp(8), pad, 0);
+            wrap.addView(input, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            new AlertDialog.Builder(c)
+                    .setTitle(R.string.widget_weather_city_prompt)
+                    .setView(wrap)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.save, (d, which) -> {
+                        String city = input.getText().toString().trim();
+                        if (!city.isEmpty()) {
+                            catalog.setWeatherCity(city);
+                            refreshIfStale(true);
+                        }
+                    })
+                    .show();
+        }
+
+        private void renderSnapshot(AppCatalog.WeatherSnapshot snap) {
+            if (snap == null) {
+                dataBox.setVisibility(GONE);
+                fallbackView.setVisibility(VISIBLE);
+                return;
+            }
+            fallbackView.setVisibility(GONE);
+            dataBox.setVisibility(VISIBLE);
+            cityView.setText(snap.city);
+            tempView.setText(snap.tempC + "°");
+            condView.setText(weatherGlyph(snap.wmoCode) + " " + weatherLabel(snap.wmoCode));
+            boolean pt = Locale.getDefault().getLanguage().startsWith("pt");
+            rangeView.setText(pt
+                    ? "Máx:" + snap.highC + "°  Mín:" + snap.lowC + "°"
+                    : "H:" + snap.highC + "°  L:" + snap.lowC + "°");
+        }
+
+        void refreshIfStale(boolean force) {
+            AppCatalog.WeatherSnapshot cached = catalog.cachedWeather();
+            long now = System.currentTimeMillis();
+            if (!force && cached != null && now - cached.fetchedAt < WEATHER_TTL_MS) return;
+            final String queryCity = catalog.weatherCity();
+            if (queryCity == null || queryCity.trim().isEmpty()) return;
+            NET.execute(() -> {
+                AppCatalog.WeatherSnapshot fresh = fetchOpenMeteo(queryCity.trim());
+                if (fresh != null) {
+                    catalog.saveWeather(fresh);
+                    post(() -> renderSnapshot(fresh));
+                }
+            });
+        }
+
+        private static AppCatalog.WeatherSnapshot fetchOpenMeteo(String city) {
+            try {
+                String geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name="
+                        + URLEncoder.encode(city, "UTF-8") + "&count=1&language=pt&format=json";
+                JSONObject geo = new JSONObject(httpGet(geoUrl));
+                JSONArray results = geo.optJSONArray("results");
+                if (results == null || results.length() == 0) return null;
+                JSONObject loc = results.getJSONObject(0);
+                double lat = loc.getDouble("latitude");
+                double lon = loc.getDouble("longitude");
+                String resolvedName = loc.optString("name", city);
+
+                String wxUrl = String.format(Locale.ROOT,
+                        "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+                                + "&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min"
+                                + "&timezone=auto&forecast_days=1", lat, lon);
+                JSONObject wx = new JSONObject(httpGet(wxUrl));
+                JSONObject cur = wx.getJSONObject("current");
+                JSONObject daily = wx.getJSONObject("daily");
+                int temp = (int) Math.round(cur.getDouble("temperature_2m"));
+                int code = cur.optInt("weather_code", 0);
+                int hi = (int) Math.round(daily.getJSONArray("temperature_2m_max").getDouble(0));
+                int lo = (int) Math.round(daily.getJSONArray("temperature_2m_min").getDouble(0));
+                return new AppCatalog.WeatherSnapshot(resolvedName, temp, hi, lo, code, System.currentTimeMillis());
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+
+        private static String httpGet(String urlStr) throws Exception {
+            HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setRequestMethod("GET");
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                for (String line; (line = r.readLine()) != null; ) sb.append(line);
+                return sb.toString();
+            } finally {
+                conn.disconnect();
+            }
+        }
+
+        private static String weatherGlyph(int code) {
+            if (code == 0) return "☀";
+            if (code <= 2) return "⛅";
+            if (code == 3 || code == 45 || code == 48) return "☁";
+            if (code >= 95) return "⛈";
+            if (code >= 71 && code <= 77) return "❄";
+            return "🌧";
+        }
+
+        private static String weatherLabel(int code) {
+            boolean pt = Locale.getDefault().getLanguage().startsWith("pt");
+            if (code == 0) return pt ? "Céu Limpo" : "Clear";
+            if (code <= 2) return pt ? "Parc. Nublado" : "Partly Cloudy";
+            if (code == 3) return pt ? "Nublado" : "Cloudy";
+            if (code == 45 || code == 48) return pt ? "Neblina" : "Fog";
+            if (code >= 95) return pt ? "Tempestade" : "Storm";
+            if (code >= 71 && code <= 77) return pt ? "Neve" : "Snow";
+            return pt ? "Chuva" : "Rain";
+        }
+    }
+
+    /** Square dark-glass Calendar card matching the reference: coral weekday + big light day + status. */
+    static final class CalendarDayWidgetView extends LinearLayout {
+        private final TextView weekdayView;
+        private final TextView dayNumView;
+        private final TextView eventsView;
+
+        CalendarDayWidgetView(Context c, GlassTheme theme) {
             super(c);
             setOrientation(VERTICAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setBackground(theme.cardDrawable(26));
+            setBackground(theme.darkWidgetDrawable(this, 26));
             int p = theme.dp(16);
             setPadding(p, p, p, p);
 
             weekdayView = new TextView(c);
-            weekdayView.setTextSize(12);
+            weekdayView.setTextSize(11.5f);
             weekdayView.setTypeface(Typeface.DEFAULT_BOLD);
             weekdayView.setTextColor(theme.accentCoral);
             weekdayView.setAllCaps(true);
-            weekdayView.setLetterSpacing(0.08f);
+            weekdayView.setLetterSpacing(0.06f);
             addView(weekdayView);
 
-            timeView = new TextView(c);
-            timeView.setTextSize(38);
-            timeView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
-            timeView.setTextColor(theme.textPrimary);
-            timeView.setIncludeFontPadding(false);
-            LayoutParams tlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            tlp.topMargin = theme.dp(4);
-            addView(timeView, tlp);
-
-            dateView = new TextView(c);
-            dateView.setTextSize(13);
-            dateView.setTextColor(theme.textSecondary);
+            dayNumView = new TextView(c);
+            dayNumView.setTextSize(40);
+            dayNumView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            dayNumView.setTextColor(0xF7FFFFFF);
+            dayNumView.setIncludeFontPadding(false);
             LayoutParams dlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            dlp.topMargin = theme.dp(6);
-            addView(dateView, dlp);
+            dlp.topMargin = theme.dp(2);
+            addView(dayNumView, dlp);
 
-            GlassTheme.attachSpringFeedback(this);
-            setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                openClock(c);
-            });
-            updateTime();
-        }
+            View spacer = new View(c);
+            addView(spacer, new LayoutParams(1, 0, 1));
 
-        void updateTime() {
-            Locale loc = Locale.getDefault();
-            Date now = new Date();
-            weekdayView.setText(new SimpleDateFormat("EEEE", loc).format(now));
-            timeView.setText(new SimpleDateFormat("HH:mm", loc).format(now));
-            String pattern = android.text.format.DateFormat.getBestDateTimePattern(loc, "MMMd");
-            dateView.setText(new SimpleDateFormat(pattern, loc).format(now));
-        }
-
-        @Override
-        protected void onAttachedToWindow() {
-            super.onAttachedToWindow();
-            handler.removeCallbacks(tick);
-            tick.run();
-        }
-
-        @Override
-        protected void onDetachedFromWindow() {
-            handler.removeCallbacks(tick);
-            super.onDetachedFromWindow();
-        }
-
-        private static void openClock(Context c) {
-            try {
-                c.startActivity(new Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (ActivityNotFoundException | SecurityException ignored) { }
-        }
-    }
-
-    /** Live Battery + Free RAM widget with a circular progress ring. */
-    static final class BatteryWidgetView extends LinearLayout {
-        private final RingView ring;
-        private final TextView statusText;
-        private final TextView ramText;
-        private final GlassTheme theme;
-
-        BatteryWidgetView(Context c, GlassTheme theme) {
-            super(c);
-            this.theme = theme;
-            setOrientation(VERTICAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setBackground(theme.cardDrawable(26));
-            int p = theme.dp(16);
-            setPadding(p, p, p, p);
-
-            LinearLayout top = new LinearLayout(c);
-            top.setOrientation(HORIZONTAL);
-            top.setGravity(Gravity.CENTER_VERTICAL);
-
-            ring = new RingView(c, theme);
-            top.addView(ring, new LayoutParams(theme.dp(62), theme.dp(62)));
-
-            LinearLayout meta = new LinearLayout(c);
-            meta.setOrientation(VERTICAL);
-            LayoutParams mlp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
-            mlp.leftMargin = theme.dp(12);
-
-            TextView title = new TextView(c);
-            title.setText(R.string.widget_battery);
-            title.setTextSize(12);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
-            title.setTextColor(theme.textSecondary);
-            meta.addView(title);
-
-            statusText = new TextView(c);
-            statusText.setTextSize(14);
-            statusText.setTypeface(Typeface.DEFAULT_BOLD);
-            statusText.setTextColor(theme.textPrimary);
-            meta.addView(statusText);
-
-            top.addView(meta, mlp);
-            addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-            ramText = new TextView(c);
-            ramText.setTextSize(12);
-            ramText.setTextColor(theme.textSecondary);
-            LayoutParams rlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = theme.dp(10);
-            addView(ramText, rlp);
-
-            GlassTheme.attachSpringFeedback(this);
-            setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                try {
-                    c.startActivity(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                } catch (ActivityNotFoundException ignored) { }
-            });
-            refresh();
-        }
-
-        void refresh() {
-            Context c = getContext();
-            Intent bat = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            int pct = 100;
-            boolean charging = false;
-            if (bat != null) {
-                int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-                int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-                if (level >= 0 && scale > 0) pct = Math.round(100f * level / scale);
-                int st = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-                charging = st == BatteryManager.BATTERY_STATUS_CHARGING
-                        || st == BatteryManager.BATTERY_STATUS_FULL;
-            }
-            ring.setLevel(pct, charging);
-            statusText.setText(charging ? R.string.widget_charging : R.string.widget_on_battery);
-
-            ActivityManager am = c.getSystemService(ActivityManager.class);
-            if (am != null) {
-                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                am.getMemoryInfo(mi);
-                String free = String.format(Locale.getDefault(), "%.1f GB RAM",
-                        mi.availMem / (1024.0 * 1024.0 * 1024.0));
-                ramText.setText(c.getString(R.string.widget_ram_free, free));
-            }
-        }
-
-        private static final class RingView extends View {
-            private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            private final RectF oval = new RectF();
-            private final GlassTheme theme;
-            private int level = 100;
-            private boolean charging;
-
-            RingView(Context c, GlassTheme theme) {
-                super(c);
-                this.theme = theme;
-                float stroke = theme.dpf(6.5f);
-                trackPaint.setStyle(Paint.Style.STROKE);
-                trackPaint.setStrokeWidth(stroke);
-                trackPaint.setColor(theme.dark ? 0x33FFFFFF : 0x26000000);
-
-                arcPaint.setStyle(Paint.Style.STROKE);
-                arcPaint.setStrokeWidth(stroke);
-                arcPaint.setStrokeCap(Paint.Cap.ROUND);
-
-                textPaint.setColor(theme.textPrimary);
-                textPaint.setTextAlign(Paint.Align.CENTER);
-                textPaint.setTextSize(theme.dpf(15));
-                textPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            }
-
-            void setLevel(int pct, boolean isCharging) {
-                this.level = Math.max(0, Math.min(100, pct));
-                this.charging = isCharging;
-                invalidate();
-            }
-
-            @Override
-            protected void onDraw(Canvas canvas) {
-                float pad = arcPaint.getStrokeWidth() * 0.6f;
-                oval.set(pad, pad, getWidth() - pad, getHeight() - pad);
-                canvas.drawArc(oval, 0, 360, false, trackPaint);
-                int color = charging ? theme.accentGreen
-                        : level <= 15 ? theme.accentCoral
-                        : level <= 30 ? theme.accentAmber : theme.accentGreen;
-                arcPaint.setColor(color);
-                canvas.drawArc(oval, -90, 360f * level / 100f, false, arcPaint);
-
-                String label = level + "%";
-                float cy = getHeight() * 0.5f - (textPaint.descent() + textPaint.ascent()) * 0.5f;
-                canvas.drawText(label, getWidth() * 0.5f, cy, textPaint);
-            }
-        }
-    }
-
-    /** Monthly Calendar card highlighting today in a coral circle. */
-    static final class CalendarWidgetView extends LinearLayout {
-        CalendarWidgetView(Context c, GlassTheme theme) {
-            super(c);
-            setOrientation(VERTICAL);
-            setBackground(theme.cardDrawable(26));
-            int p = theme.dp(14);
-            setPadding(p, p, p, p);
-
-            Calendar cal = Calendar.getInstance();
-            int today = cal.get(Calendar.DAY_OF_MONTH);
-            int daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
-            Calendar first = (Calendar) cal.clone();
-            first.set(Calendar.DAY_OF_MONTH, 1);
-            int firstDow = first.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY; // 0..6
-
-            TextView month = new TextView(c);
-            month.setText(new SimpleDateFormat("MMMM", Locale.getDefault()).format(cal.getTime())
-                    .toUpperCase(Locale.getDefault()));
-            month.setTextSize(11);
-            month.setTypeface(Typeface.DEFAULT_BOLD);
-            month.setTextColor(theme.accentCoral);
-            month.setLetterSpacing(0.08f);
-            addView(month);
-
-            String[] sym = java.text.DateFormatSymbols.getInstance(Locale.getDefault()).getShortWeekdays();
-            LinearLayout hRow = new LinearLayout(c);
-            hRow.setOrientation(HORIZONTAL);
-            LayoutParams hlp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            hlp.topMargin = theme.dp(6);
-            for (int d = Calendar.SUNDAY; d <= Calendar.SATURDAY; d++) {
-                TextView tv = new TextView(c);
-                String s = (sym != null && d < sym.length && sym[d] != null && !sym[d].isEmpty())
-                        ? sym[d].substring(0, 1).toUpperCase(Locale.getDefault()) : "";
-                tv.setText(s);
-                tv.setTextSize(10);
-                tv.setTypeface(Typeface.DEFAULT_BOLD);
-                tv.setTextColor(theme.textSecondary);
-                tv.setGravity(Gravity.CENTER);
-                hRow.addView(tv, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-            }
-            addView(hRow, hlp);
-
-            int day = 1;
-            int rows = (firstDow + daysInMonth + 6) / 7;
-            for (int r = 0; r < rows; r++) {
-                LinearLayout row = new LinearLayout(c);
-                row.setOrientation(HORIZONTAL);
-                LayoutParams rlp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-                rlp.topMargin = theme.dp(3);
-                for (int col = 0; col < 7; col++) {
-                    TextView cell = new TextView(c);
-                    cell.setTextSize(11);
-                    cell.setGravity(Gravity.CENTER);
-                    int cellIdx = r * 7 + col;
-                    if (cellIdx >= firstDow && day <= daysInMonth) {
-                        cell.setText(String.valueOf(day));
-                        if (day == today) {
-                            cell.setTextColor(0xFFFFFFFF);
-                            cell.setTypeface(Typeface.DEFAULT_BOLD);
-                            android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
-                            dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                            dot.setColor(theme.accentCoral);
-                            cell.setBackground(dot);
-                        } else {
-                            cell.setTextColor(theme.textPrimary);
-                        }
-                        day++;
-                    }
-                    row.addView(cell, new LayoutParams(0, theme.dp(18), 1));
-                }
-                addView(row, rlp);
-            }
+            eventsView = new TextView(c);
+            eventsView.setText(R.string.widget_no_events);
+            eventsView.setTextSize(13.5f);
+            eventsView.setTextColor(0x88FFFFFF);
+            eventsView.setMaxLines(2);
+            eventsView.setEllipsize(TextUtils.TruncateAt.END);
+            addView(eventsView);
 
             GlassTheme.attachSpringFeedback(this);
             setOnClickListener(v -> {
@@ -352,78 +316,246 @@ final class GlassWidgets {
                     c.startActivity(i);
                 } catch (ActivityNotFoundException ignored) { }
             });
+            refresh();
+        }
+
+        void refresh() {
+            Locale loc = Locale.getDefault();
+            Date now = new Date();
+            weekdayView.setText(new SimpleDateFormat("EEEE", loc).format(now));
+            dayNumView.setText(new SimpleDateFormat("d", loc).format(now));
         }
     }
 
-    /** Quick Controls pill card: real Flashlight toggle, Wi-Fi, Bluetooth, and System Settings. */
-    static final class QuickControlsWidgetView extends LinearLayout {
+    /** Large dark editorial glass card for the Today page (Device, Controls, Pinned Note). */
+    static final class TodayOverviewCardView extends LinearLayout {
+        private final BatteryWidgetView.RingView batRing;
+        private final TextView batHeadline;
+        private final TextView memDetail;
+        private final TextView clockLine;
         private boolean torchOn;
         private String torchCameraId;
 
-        QuickControlsWidgetView(Context c, GlassTheme theme) {
+        TodayOverviewCardView(Context c, GlassTheme theme, AppCatalog catalog) {
             super(c);
             setOrientation(VERTICAL);
-            setBackground(theme.cardDrawable(26));
-            int p = theme.dp(14);
+            setBackground(theme.darkWidgetDrawable(this, 28));
+            int p = theme.dp(18);
             setPadding(p, p, p, p);
 
-            TextView title = new TextView(c);
-            title.setText(R.string.widget_controls);
-            title.setTextSize(12);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
-            title.setTextColor(theme.textSecondary);
-            addView(title);
+            // Section 1: Today Overview (Coral heading).
+            addSectionHeading(c, theme, R.string.widget_today_overview, theme.accentCoral, 0);
+            clockLine = new TextView(c);
+            clockLine.setTextSize(18);
+            clockLine.setTypeface(Typeface.DEFAULT_BOLD);
+            clockLine.setTextColor(0xF5FFFFFF);
+            LayoutParams clp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            clp.topMargin = theme.dp(4);
+            addView(clockLine, clp);
 
-            LinearLayout row = new LinearLayout(c);
-            row.setOrientation(HORIZONTAL);
-            row.setGravity(Gravity.CENTER);
-            LayoutParams rlp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = theme.dp(10);
+            addDivider(c, theme);
 
-            View torchBtn = controlButton(c, theme, "🔦", c.getString(R.string.widget_torch), null);
+            // Section 2: Device & Battery (Amber heading).
+            addSectionHeading(c, theme, R.string.widget_system_section, theme.accentAmber, 0);
+            LinearLayout batRow = new LinearLayout(c);
+            batRow.setOrientation(HORIZONTAL);
+            batRow.setGravity(Gravity.CENTER_VERTICAL);
+            LayoutParams brlp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            brlp.topMargin = theme.dp(10);
+
+            batRing = new BatteryWidgetView.RingView(c, theme, true);
+            batRow.addView(batRing, new LayoutParams(theme.dp(56), theme.dp(56)));
+
+            LinearLayout batTexts = new LinearLayout(c);
+            batTexts.setOrientation(VERTICAL);
+            LayoutParams btlp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
+            btlp.leftMargin = theme.dp(14);
+
+            batHeadline = new TextView(c);
+            batHeadline.setTextSize(15.5f);
+            batHeadline.setTypeface(Typeface.DEFAULT_BOLD);
+            batHeadline.setTextColor(0xF5FFFFFF);
+            batTexts.addView(batHeadline);
+
+            memDetail = new TextView(c);
+            memDetail.setTextSize(12.5f);
+            memDetail.setTextColor(0x9AFFFFFF);
+            LayoutParams mdlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            mdlp.topMargin = theme.dp(3);
+            batTexts.addView(memDetail, mdlp);
+
+            batRow.addView(batTexts, btlp);
+            addView(batRow, brlp);
+
+            addDivider(c, theme);
+
+            // Section 3: Quick Controls (Purple heading).
+            addSectionHeading(c, theme, R.string.widget_controls_section, theme.accentPurple, 0);
+            LinearLayout ctrlRow = new LinearLayout(c);
+            ctrlRow.setOrientation(HORIZONTAL);
+            ctrlRow.setGravity(Gravity.CENTER);
+            LayoutParams crlp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            crlp.topMargin = theme.dp(12);
+
+            View torchBtn = controlChip(c, theme, "🔦", c.getString(R.string.widget_torch), null);
             torchBtn.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 toggleTorch(c, v, theme);
             });
-            row.addView(torchBtn, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+            ctrlRow.addView(torchBtn, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
-            row.addView(controlButton(c, theme, "📶", c.getString(R.string.widget_wifi), v -> {
+            ctrlRow.addView(controlChip(c, theme, "📶", c.getString(R.string.widget_wifi), v -> {
                 Intent i = Build.VERSION.SDK_INT >= 29
                         ? new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
                         : new Intent(Settings.ACTION_WIFI_SETTINGS);
                 safeStart(c, i);
             }), new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
-            row.addView(controlButton(c, theme, "ᛒ", c.getString(R.string.widget_bt),
+            ctrlRow.addView(controlChip(c, theme, "ᛒ", c.getString(R.string.widget_bt),
                     v -> safeStart(c, new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))),
                     new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
-            row.addView(controlButton(c, theme, "⚙", c.getString(R.string.widget_settings),
-                    v -> safeStart(c, new Intent(Settings.ACTION_SETTINGS))),
+            ctrlRow.addView(controlChip(c, theme, "⚙", c.getString(R.string.widget_settings),
+                    v -> safeStart(c, new Intent(c, GlassSettingsActivity.class))),
                     new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+            addView(ctrlRow, crlp);
 
-            addView(row, rlp);
+            addDivider(c, theme);
+
+            // Section 4: Pinned Note (Blue heading).
+            addSectionHeading(c, theme, R.string.widget_notes_section, theme.accentBlue, 0);
+            TextView noteBody = new TextView(c);
+            noteBody.setTextSize(14.5f);
+            noteBody.setMaxLines(4);
+            noteBody.setEllipsize(TextUtils.TruncateAt.END);
+            noteBody.setLineSpacing(0, 1.2f);
+            LayoutParams nblp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            nblp.topMargin = theme.dp(6);
+            addView(noteBody, nblp);
+
+            Runnable refreshNote = () -> {
+                String saved = catalog.quickNote().trim();
+                if (saved.isEmpty()) {
+                    noteBody.setText(R.string.widget_notes_placeholder);
+                    noteBody.setTextColor(0x78FFFFFF);
+                } else {
+                    noteBody.setText(saved);
+                    noteBody.setTextColor(0xECFFFFFF);
+                }
+            };
+            refreshNote.run();
+            noteBody.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                EditText input = new EditText(c);
+                input.setText(catalog.quickNote());
+                input.setMinLines(3);
+                input.setGravity(Gravity.TOP | Gravity.START);
+                LinearLayout wrap = new LinearLayout(c);
+                int pad = theme.dp(20);
+                wrap.setPadding(pad, theme.dp(8), pad, 0);
+                wrap.addView(input, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                new AlertDialog.Builder(c)
+                        .setTitle(R.string.widget_notes)
+                        .setView(wrap)
+                        .setNegativeButton(R.string.cancel, null)
+                        .setPositiveButton(R.string.save, (d, w) -> {
+                            catalog.setQuickNote(input.getText().toString());
+                            refreshNote.run();
+                        })
+                        .show();
+            });
+
+            refresh();
         }
 
-        private View controlButton(Context c, GlassTheme theme, String glyph, String label,
-                                   OnClickListener click) {
+        void refresh() {
+            Context c = getContext();
+            Locale loc = Locale.getDefault();
+            Date now = new Date();
+            String pattern = android.text.format.DateFormat.getBestDateTimePattern(loc, "EEEEdMMM");
+            String dateStr = new SimpleDateFormat(pattern, loc).format(now);
+            String timeStr = new SimpleDateFormat("HH:mm", loc).format(now);
+            clockLine.setText(timeStr + "  ·  " + capitalize(dateStr));
+
+            Intent bat = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int pct = 100;
+            boolean charging = false;
+            float tempC = 0f;
+            if (bat != null) {
+                int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (level >= 0 && scale > 0) pct = Math.round(100f * level / scale);
+                int st = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                charging = st == BatteryManager.BATTERY_STATUS_CHARGING
+                        || st == BatteryManager.BATTERY_STATUS_FULL;
+                tempC = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+            }
+            batRing.setLevel(pct, charging);
+            batHeadline.setText(Build.MODEL + "  ·  "
+                    + c.getString(charging ? R.string.widget_charging : R.string.widget_on_battery));
+
+            StringBuilder meta = new StringBuilder();
+            ActivityManager am = c.getSystemService(ActivityManager.class);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                meta.append(String.format(loc, "%.1f GB RAM", mi.availMem / (1024.0 * 1024.0 * 1024.0)));
+            }
+            try {
+                StatFs sf = new StatFs(Environment.getDataDirectory().getPath());
+                double gbFree = sf.getAvailableBytes() / (1024.0 * 1024.0 * 1024.0);
+                if (meta.length() > 0) meta.append("  ·  ");
+                meta.append(String.format(loc, "%.0f GB livre", gbFree));
+            } catch (RuntimeException ignored) { }
+            if (tempC > 5f) {
+                meta.append(String.format(loc, "  ·  %.0f°C", tempC));
+            }
+            memDetail.setText(meta.toString());
+        }
+
+        private void addSectionHeading(Context c, GlassTheme theme, int resId, int color, int topDp) {
+            TextView tv = new TextView(c);
+            tv.setText(resId);
+            tv.setTextSize(15);
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+            tv.setTextColor(color);
+            LayoutParams lp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            lp.topMargin = theme.dp(topDp);
+            addView(tv, lp);
+        }
+
+        private void addDivider(Context c, GlassTheme theme) {
+            View div = new View(c);
+            div.setBackgroundColor(0x22FFFFFF);
+            LayoutParams lp = new LayoutParams(LayoutParams.MATCH_PARENT, Math.max(1, theme.dp(0.75f)));
+            lp.topMargin = theme.dp(15);
+            lp.bottomMargin = theme.dp(14);
+            addView(div, lp);
+        }
+
+        private View controlChip(Context c, GlassTheme theme, String glyph, String label,
+                                 OnClickListener click) {
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(VERTICAL);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
-            col.setPadding(theme.dp(4), theme.dp(4), theme.dp(4), theme.dp(4));
 
             TextView badge = new TextView(c);
             badge.setText(glyph);
-            badge.setTextSize(20);
-            badge.setTextColor(theme.textPrimary);
+            badge.setTextSize(19);
+            badge.setTextColor(0xFFFFFFFF);
             badge.setGravity(Gravity.CENTER);
-            badge.setBackground(theme.pillDrawable());
-            col.addView(badge, new LayoutParams(theme.dp(48), theme.dp(48)));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(0x28FFFFFF);
+            bg.setStroke(theme.dp(0.8f), 0x38FFFFFF);
+            badge.setBackground(bg);
+            col.addView(badge, new LayoutParams(theme.dp(46), theme.dp(46)));
 
             TextView txt = new TextView(c);
             txt.setText(label);
             txt.setTextSize(11);
-            txt.setTextColor(theme.textSecondary);
+            txt.setTextColor(0xB8FFFFFF);
             txt.setSingleLine(true);
             txt.setEllipsize(TextUtils.TruncateAt.END);
             LayoutParams tlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
@@ -468,15 +600,11 @@ final class GlassWidgets {
                 cm.setTorchMode(torchCameraId, torchOn);
                 Object tag = btn.getTag();
                 if (tag instanceof View) {
-                    View badge = (View) tag;
-                    if (torchOn) {
-                        android.graphics.drawable.GradientDrawable lit = new android.graphics.drawable.GradientDrawable();
-                        lit.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-                        lit.setColor(theme.accentAmber);
-                        badge.setBackground(lit);
-                    } else {
-                        badge.setBackground(theme.pillDrawable());
-                    }
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.OVAL);
+                    bg.setColor(torchOn ? theme.accentAmber : 0x28FFFFFF);
+                    bg.setStroke(theme.dp(0.8f), torchOn ? 0xAAFFFFFF : 0x38FFFFFF);
+                    ((View) tag).setBackground(bg);
                 }
             } catch (CameraAccessException | SecurityException | IllegalArgumentException e) {
                 torchOn = false;
@@ -489,68 +617,224 @@ final class GlassWidgets {
             try { c.startActivity(i); }
             catch (ActivityNotFoundException | SecurityException ignored) { }
         }
+
+        private static String capitalize(String s) {
+            if (s == null || s.isEmpty()) return "";
+            return s.substring(0, 1).toUpperCase(Locale.getDefault()) + s.substring(1);
+        }
     }
 
-    /** Tap-to-edit Quick Notes card saved in SharedPreferences. */
-    static final class NotesWidgetView extends LinearLayout {
-        NotesWidgetView(Context c, GlassTheme theme, AppCatalog catalog) {
+    /** Alternate square Clock widget (for users choosing Clock + Battery on Page 1). */
+    static final class ClockWidgetView extends LinearLayout {
+        private final TextView weekdayView;
+        private final TextView timeView;
+        private final TextView dateView;
+        private final Handler handler = new Handler(Looper.getMainLooper());
+        private final Runnable tick = new Runnable() {
+            @Override
+            public void run() {
+                updateTime();
+                long now = System.currentTimeMillis();
+                handler.postDelayed(this, 60_000L - (now % 60_000L) + 100L);
+            }
+        };
+
+        ClockWidgetView(Context c, GlassTheme theme) {
             super(c);
             setOrientation(VERTICAL);
-            setBackground(theme.cardDrawable(26));
+            setGravity(Gravity.CENTER_VERTICAL);
+            setBackground(theme.darkWidgetDrawable(this, 26));
             int p = theme.dp(16);
             setPadding(p, p, p, p);
 
-            TextView header = new TextView(c);
-            header.setText(R.string.widget_notes);
-            header.setTextSize(12);
-            header.setTypeface(Typeface.DEFAULT_BOLD);
-            header.setTextColor(theme.accentAmber);
-            header.setAllCaps(true);
-            header.setLetterSpacing(0.08f);
-            addView(header);
+            weekdayView = new TextView(c);
+            weekdayView.setTextSize(11.5f);
+            weekdayView.setTypeface(Typeface.DEFAULT_BOLD);
+            weekdayView.setTextColor(theme.accentCoral);
+            weekdayView.setAllCaps(true);
+            weekdayView.setLetterSpacing(0.06f);
+            addView(weekdayView);
 
-            TextView body = new TextView(c);
-            body.setTextSize(15);
-            body.setMaxLines(4);
-            body.setEllipsize(TextUtils.TruncateAt.END);
-            LayoutParams blp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            blp.topMargin = theme.dp(6);
-            addView(body, blp);
+            timeView = new TextView(c);
+            timeView.setTextSize(38);
+            timeView.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+            timeView.setTextColor(0xF7FFFFFF);
+            timeView.setIncludeFontPadding(false);
+            LayoutParams tlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = theme.dp(4);
+            addView(timeView, tlp);
 
-            Runnable refresh = () -> {
-                String saved = catalog.quickNote().trim();
-                if (saved.isEmpty()) {
-                    body.setText(R.string.widget_notes_placeholder);
-                    body.setTextColor(theme.textSecondary);
-                } else {
-                    body.setText(saved);
-                    body.setTextColor(theme.textPrimary);
-                }
-            };
-            refresh.run();
+            dateView = new TextView(c);
+            dateView.setTextSize(13);
+            dateView.setTextColor(0x9AFFFFFF);
+            LayoutParams dlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            dlp.topMargin = theme.dp(8);
+            addView(dateView, dlp);
 
             GlassTheme.attachSpringFeedback(this);
             setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                EditText input = new EditText(c);
-                input.setText(catalog.quickNote());
-                input.setMinLines(3);
-                input.setGravity(Gravity.TOP | Gravity.START);
-                int pad = theme.dp(18);
-                LinearLayout wrap = new LinearLayout(c);
-                wrap.setPadding(pad, theme.dp(8), pad, 0);
-                wrap.addView(input, new ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                new AlertDialog.Builder(c)
-                        .setTitle(R.string.widget_notes)
-                        .setView(wrap)
-                        .setNegativeButton(R.string.cancel, null)
-                        .setPositiveButton(R.string.save, (d, which) -> {
-                            catalog.setQuickNote(input.getText().toString());
-                            refresh.run();
-                        })
-                        .show();
+                try {
+                    c.startActivity(new Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (ActivityNotFoundException | SecurityException ignored) { }
             });
+            updateTime();
+        }
+
+        void updateTime() {
+            Locale loc = Locale.getDefault();
+            Date now = new Date();
+            weekdayView.setText(new SimpleDateFormat("EEEE", loc).format(now));
+            timeView.setText(new SimpleDateFormat("HH:mm", loc).format(now));
+            String pattern = android.text.format.DateFormat.getBestDateTimePattern(loc, "MMMd");
+            dateView.setText(new SimpleDateFormat(pattern, loc).format(now));
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            handler.removeCallbacks(tick);
+            tick.run();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            handler.removeCallbacks(tick);
+            super.onDetachedFromWindow();
+        }
+    }
+
+    /** Alternate square Battery + RAM widget (for users choosing Clock + Battery on Page 1). */
+    static final class BatteryWidgetView extends LinearLayout {
+        private final RingView ring;
+        private final TextView statusText;
+        private final TextView ramText;
+
+        BatteryWidgetView(Context c, GlassTheme theme) {
+            super(c);
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setBackground(theme.darkWidgetDrawable(this, 26));
+            int p = theme.dp(16);
+            setPadding(p, p, p, p);
+
+            LinearLayout top = new LinearLayout(c);
+            top.setOrientation(HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+
+            ring = new RingView(c, theme, true);
+            top.addView(ring, new LayoutParams(theme.dp(60), theme.dp(60)));
+
+            LinearLayout meta = new LinearLayout(c);
+            meta.setOrientation(VERTICAL);
+            LayoutParams mlp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
+            mlp.leftMargin = theme.dp(10);
+
+            TextView title = new TextView(c);
+            title.setText(R.string.widget_battery);
+            title.setTextSize(11.5f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(0x9AFFFFFF);
+            meta.addView(title);
+
+            statusText = new TextView(c);
+            statusText.setTextSize(13.5f);
+            statusText.setTypeface(Typeface.DEFAULT_BOLD);
+            statusText.setTextColor(0xF7FFFFFF);
+            meta.addView(statusText);
+
+            top.addView(meta, mlp);
+            addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+            ramText = new TextView(c);
+            ramText.setTextSize(12);
+            ramText.setTextColor(0x9AFFFFFF);
+            LayoutParams rlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = theme.dp(12);
+            addView(ramText, rlp);
+
+            GlassTheme.attachSpringFeedback(this);
+            setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                try {
+                    c.startActivity(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (ActivityNotFoundException ignored) { }
+            });
+            refresh();
+        }
+
+        void refresh() {
+            Context c = getContext();
+            Intent bat = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            int pct = 100;
+            boolean charging = false;
+            if (bat != null) {
+                int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (level >= 0 && scale > 0) pct = Math.round(100f * level / scale);
+                int st = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                charging = st == BatteryManager.BATTERY_STATUS_CHARGING
+                        || st == BatteryManager.BATTERY_STATUS_FULL;
+            }
+            ring.setLevel(pct, charging);
+            statusText.setText(charging ? R.string.widget_charging : R.string.widget_on_battery);
+
+            ActivityManager am = c.getSystemService(ActivityManager.class);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                String free = String.format(Locale.getDefault(), "%.1f GB RAM",
+                        mi.availMem / (1024.0 * 1024.0 * 1024.0));
+                ramText.setText(c.getString(R.string.widget_ram_free, free));
+            }
+        }
+
+        static final class RingView extends View {
+            private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final RectF oval = new RectF();
+            private final GlassTheme theme;
+            private int level = 100;
+            private boolean charging;
+
+            RingView(Context c, GlassTheme theme, boolean forceLightText) {
+                super(c);
+                this.theme = theme;
+                float stroke = theme.dpf(6f);
+                trackPaint.setStyle(Paint.Style.STROKE);
+                trackPaint.setStrokeWidth(stroke);
+                trackPaint.setColor(forceLightText || theme.dark ? 0x33FFFFFF : 0x26000000);
+
+                arcPaint.setStyle(Paint.Style.STROKE);
+                arcPaint.setStrokeWidth(stroke);
+                arcPaint.setStrokeCap(Paint.Cap.ROUND);
+
+                textPaint.setColor(forceLightText ? 0xF7FFFFFF : theme.textPrimary);
+                textPaint.setTextAlign(Paint.Align.CENTER);
+                textPaint.setTextSize(theme.dpf(14.5f));
+                textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+
+            void setLevel(int pct, boolean isCharging) {
+                this.level = Math.max(0, Math.min(100, pct));
+                this.charging = isCharging;
+                invalidate();
+            }
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                float pad = arcPaint.getStrokeWidth() * 0.6f;
+                oval.set(pad, pad, getWidth() - pad, getHeight() - pad);
+                canvas.drawArc(oval, 0, 360, false, trackPaint);
+                int color = charging ? theme.accentGreen
+                        : level <= 15 ? theme.accentCoral
+                        : level <= 30 ? theme.accentAmber : theme.accentGreen;
+                arcPaint.setColor(color);
+                canvas.drawArc(oval, -90, 360f * level / 100f, false, arcPaint);
+                float cy = getHeight() * 0.5f - (textPaint.descent() + textPaint.ascent()) * 0.5f;
+                canvas.drawText(level + "%", getWidth() * 0.5f, cy, textPaint);
+            }
         }
     }
 }

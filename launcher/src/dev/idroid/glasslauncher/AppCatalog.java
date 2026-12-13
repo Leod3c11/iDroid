@@ -13,7 +13,6 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -24,21 +23,23 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Queries installed launchable Android apps, categorizes them for the App Library, and persists
- * launcher layout preferences (dock items, hidden apps, grid size, glass theme, home widgets,
- * quick notes, and launch counts for Spotlight suggestions).
+ * Manages installed launchable apps, App Library categories matching the reference structure,
+ * Home Screen folders, floating Dock, wallpaper selection, weather cache, and preferences.
  */
 final class AppCatalog {
-    static final int WIDGET_PRESET_CLOCK_BATTERY = 0;
-    static final int WIDGET_PRESET_CALENDAR_BATTERY = 1;
+    static final int WIDGET_PRESET_WEATHER_CALENDAR = 0;
+    static final int WIDGET_PRESET_CLOCK_BATTERY = 1;
     static final int WIDGET_PRESET_NONE = 2;
 
     enum Category {
-        SOCIAL(R.string.cat_social),
-        MEDIA(R.string.cat_media),
-        GAMES(R.string.cat_games),
+        CREATIVITY(R.string.cat_creativity),
+        ENTERTAINMENT(R.string.cat_entertainment),
+        HEALTH(R.string.cat_health),
+        INFO(R.string.cat_info),
         PRODUCTIVITY(R.string.cat_productivity),
-        TOOLS(R.string.cat_tools),
+        SOCIAL(R.string.cat_social),
+        UTILITIES(R.string.cat_utilities),
+        GAMES(R.string.cat_games),
         OTHER(R.string.cat_other);
 
         final int labelRes;
@@ -61,9 +62,7 @@ final class AppCatalog {
             this.category = category;
         }
 
-        String id() {
-            return pkg + "/" + activity;
-        }
+        String id() { return pkg + "/" + activity; }
 
         Drawable loadDrawable(PackageManager pm) {
             if (cachedDrawable != null) return cachedDrawable;
@@ -85,16 +84,67 @@ final class AppCatalog {
         }
     }
 
+    /** Represents either an app icon or a collapsible folder in a Home grid slot. */
+    static final class HomeEntry {
+        final AppItem app;
+        final String folderName;
+        final List<AppItem> folderItems;
+
+        private HomeEntry(AppItem app, String folderName, List<AppItem> folderItems) {
+            this.app = app;
+            this.folderName = folderName;
+            this.folderItems = folderItems;
+        }
+
+        static HomeEntry ofApp(AppItem app) {
+            return new HomeEntry(app, null, null);
+        }
+
+        static HomeEntry ofFolder(String name, List<AppItem> items) {
+            return new HomeEntry(null, name, items);
+        }
+
+        boolean isFolder() { return folderItems != null; }
+    }
+
+    static final class WeatherSnapshot {
+        final String city;
+        final int tempC;
+        final int highC;
+        final int lowC;
+        final int wmoCode;
+        final long fetchedAt;
+
+        WeatherSnapshot(String city, int tempC, int highC, int lowC, int wmoCode, long fetchedAt) {
+            this.city = city;
+            this.tempC = tempC;
+            this.highC = highC;
+            this.lowC = lowC;
+            this.wmoCode = wmoCode;
+            this.fetchedAt = fetchedAt;
+        }
+    }
+
     private static final String PREFS = "glass_launcher_prefs";
     private static final String KEY_DOCK = "dock_pkgs";
     private static final String KEY_HIDDEN = "hidden_pkgs";
+    private static final String KEY_FOLDER_PKGS = "folder_util_pkgs";
+    private static final String KEY_FOLDER_INIT = "folder_util_init";
+    private static final String KEY_FOLDER_NAME = "folder_util_name";
     private static final String KEY_STYLE = "glass_style";
+    private static final String KEY_WALLPAPER = "wallpaper_preset";
     private static final String KEY_COLS = "grid_cols";
     private static final String KEY_LABELS = "show_labels";
-    private static final String KEY_HOME_WIDGETS = "home_widgets";
+    private static final String KEY_HOME_WIDGETS = "home_widgets_v2";
     private static final String KEY_NOTE = "quick_note";
     private static final String KEY_ANDROID_WIDGETS = "android_widget_ids";
     private static final String KEY_USAGE_PREFIX = "use_";
+    private static final String KEY_WEATHER_CITY = "weather_city";
+    private static final String KEY_WEATHER_TEMP = "weather_temp";
+    private static final String KEY_WEATHER_HIGH = "weather_high";
+    private static final String KEY_WEATHER_LOW = "weather_low";
+    private static final String KEY_WEATHER_CODE = "weather_code";
+    private static final String KEY_WEATHER_TIME = "weather_time";
 
     private final Context app;
     private final SharedPreferences prefs;
@@ -126,11 +176,30 @@ final class AppCatalog {
         List<AppItem> list = new ArrayList<>(unique.values());
         Collections.sort(list, Comparator.comparing(a -> a.labelLower));
         allApps = list;
+        seedUtilitiesFolderOnce();
     }
 
-    List<AppItem> all() {
-        return allApps;
+    private void seedUtilitiesFolderOnce() {
+        if (prefs.getBoolean(KEY_FOLDER_INIT, false)) return;
+        Set<String> dockPkgs = new HashSet<>();
+        for (AppItem d : dockItems()) dockPkgs.add(d.pkg);
+        Set<String> seed = new HashSet<>();
+        for (AppItem item : allApps) {
+            if (dockPkgs.contains(item.pkg)) continue;
+            String p = (item.pkg + " " + item.labelLower).toLowerCase(Locale.ROOT);
+            if (containsAny(p, "calc", "compass", "recorder", "scanner", "measure", "soundrecorder",
+                    "screenrecorder", "fmradio", "remote", "miui.compass", "mipay", "cleaner")) {
+                seed.add(item.pkg);
+                if (seed.size() >= 6) break;
+            }
+        }
+        prefs.edit()
+                .putBoolean(KEY_FOLDER_INIT, true)
+                .putStringSet(KEY_FOLDER_PKGS, seed)
+                .apply();
     }
+
+    List<AppItem> all() { return allApps; }
 
     List<AppItem> dockItems() {
         List<String> saved = savedDockPackages();
@@ -143,12 +212,12 @@ final class AppCatalog {
             }
             return result;
         }
-        // Smart default dock: dialer, messaging, browser, camera.
+        // Default 4-slot dock: Phone, Browser, Messages/WhatsApp, Music/Spotify.
         String[][] hints = new String[][] {
-                {"dialer", "contacts", "phone", "telecom"},
-                {"whatsapp", "messaging", "mms", "telegram", "messages"},
+                {"dialer", "telecom", "phone", "contacts"},
                 {"chrome", "browser", "firefox", "brave", "opera", "edge"},
-                {"camera", "opencamera", "gcam"},
+                {"whatsapp", "messaging", "mms", "telegram", "messages"},
+                {"spotify", "music", "ytmusic", "youtube", "camera"},
         };
         for (String[] group : hints) {
             AppItem match = findMatching(group, seen);
@@ -161,16 +230,46 @@ final class AppCatalog {
         return result;
     }
 
-    List<AppItem> homeGridItems() {
+    List<HomeEntry> homeEntries() {
         Set<String> dockPkgs = new HashSet<>();
         for (AppItem d : dockItems()) dockPkgs.add(d.pkg);
         Set<String> hidden = hiddenPackages();
-        List<AppItem> out = new ArrayList<>();
+        Set<String> inFolder = folderPackages();
+
+        List<AppItem> folderList = new ArrayList<>();
+        List<HomeEntry> out = new ArrayList<>();
         for (AppItem item : allApps) {
             if (dockPkgs.contains(item.pkg) || hidden.contains(item.pkg)) continue;
-            out.add(item);
+            if (inFolder.contains(item.pkg)) {
+                folderList.add(item);
+            } else {
+                out.add(HomeEntry.ofApp(item));
+            }
+        }
+        if (!folderList.isEmpty()) {
+            // Place the Utilities folder cleanly near the end of page 1 / start of page 2.
+            int pos = Math.min(out.size(), 15);
+            out.add(pos, HomeEntry.ofFolder(folderName(), folderList));
         }
         return out;
+    }
+
+    String folderName() {
+        String saved = prefs.getString(KEY_FOLDER_NAME, "");
+        return (saved == null || saved.trim().isEmpty())
+                ? app.getString(R.string.folder_utilities) : saved.trim();
+    }
+
+    void setFolderName(String name) {
+        prefs.edit().putString(KEY_FOLDER_NAME, name == null ? "" : name.trim()).apply();
+    }
+
+    boolean isInFolder(String pkg) { return folderPackages().contains(pkg); }
+
+    void setInFolder(String pkg, boolean add) {
+        Set<String> set = new HashSet<>(folderPackages());
+        if (add) set.add(pkg); else set.remove(pkg);
+        prefs.edit().putStringSet(KEY_FOLDER_PKGS, set).apply();
     }
 
     List<AppItem> suggestions(int limit) {
@@ -192,13 +291,10 @@ final class AppCatalog {
     }
 
     void recordLaunch(String pkg) {
-        int n = launchCount(pkg) + 1;
-        prefs.edit().putInt(KEY_USAGE_PREFIX + pkg, n).apply();
+        prefs.edit().putInt(KEY_USAGE_PREFIX + pkg, launchCount(pkg) + 1).apply();
     }
 
-    int launchCount(String pkg) {
-        return prefs.getInt(KEY_USAGE_PREFIX + pkg, 0);
-    }
+    int launchCount(String pkg) { return prefs.getInt(KEY_USAGE_PREFIX + pkg, 0); }
 
     boolean isInDock(String pkg) {
         for (AppItem d : dockItems()) if (d.pkg.equals(pkg)) return true;
@@ -208,18 +304,15 @@ final class AppCatalog {
     void toggleDock(String pkg) {
         List<String> list = new ArrayList<>();
         for (AppItem d : dockItems()) list.add(d.pkg);
-        if (list.contains(pkg)) {
-            list.remove(pkg);
-        } else {
+        if (list.contains(pkg)) list.remove(pkg);
+        else {
             if (list.size() >= 4) list.remove(list.size() - 1);
             list.add(pkg);
         }
         saveDockPackages(list);
     }
 
-    boolean isHidden(String pkg) {
-        return hiddenPackages().contains(pkg);
-    }
+    boolean isHidden(String pkg) { return hiddenPackages().contains(pkg); }
 
     void setHidden(String pkg, boolean hide) {
         Set<String> set = new HashSet<>(hiddenPackages());
@@ -227,16 +320,14 @@ final class AppCatalog {
         prefs.edit().putStringSet(KEY_HIDDEN, set).apply();
     }
 
-    int hiddenCount() {
-        return hiddenPackages().size();
-    }
+    int hiddenCount() { return hiddenPackages().size(); }
+    void restoreAllHidden() { prefs.edit().remove(KEY_HIDDEN).apply(); }
 
-    void restoreAllHidden() {
-        prefs.edit().remove(KEY_HIDDEN).apply();
-    }
-
-    int glassStyle() { return prefs.getInt(KEY_STYLE, GlassTheme.STYLE_AUTO); }
+    int glassStyle() { return prefs.getInt(KEY_STYLE, GlassTheme.STYLE_DARK); }
     void setGlassStyle(int style) { prefs.edit().putInt(KEY_STYLE, style).apply(); }
+
+    int wallpaperPreset() { return prefs.getInt(KEY_WALLPAPER, LiquidWallpaper.WP_MIDNIGHT); }
+    void setWallpaperPreset(int preset) { prefs.edit().putInt(KEY_WALLPAPER, preset).apply(); }
 
     int gridColumns() { return prefs.getInt(KEY_COLS, 4); }
     void setGridColumns(int cols) { prefs.edit().putInt(KEY_COLS, cols == 5 ? 5 : 4).apply(); }
@@ -244,11 +335,42 @@ final class AppCatalog {
     boolean showLabels() { return prefs.getBoolean(KEY_LABELS, true); }
     void setShowLabels(boolean show) { prefs.edit().putBoolean(KEY_LABELS, show).apply(); }
 
-    int homeWidgetPreset() { return prefs.getInt(KEY_HOME_WIDGETS, WIDGET_PRESET_CLOCK_BATTERY); }
+    int homeWidgetPreset() { return prefs.getInt(KEY_HOME_WIDGETS, WIDGET_PRESET_WEATHER_CALENDAR); }
     void setHomeWidgetPreset(int preset) { prefs.edit().putInt(KEY_HOME_WIDGETS, preset).apply(); }
 
     String quickNote() { return prefs.getString(KEY_NOTE, ""); }
     void setQuickNote(String text) { prefs.edit().putString(KEY_NOTE, text == null ? "" : text).apply(); }
+
+    String weatherCity() { return prefs.getString(KEY_WEATHER_CITY, "São Paulo"); }
+    void setWeatherCity(String city) {
+        prefs.edit()
+                .putString(KEY_WEATHER_CITY, city == null ? "" : city.trim())
+                .remove(KEY_WEATHER_TIME)
+                .apply();
+    }
+
+    WeatherSnapshot cachedWeather() {
+        long t = prefs.getLong(KEY_WEATHER_TIME, 0L);
+        if (t <= 0L) return null;
+        return new WeatherSnapshot(
+                prefs.getString(KEY_WEATHER_CITY, "São Paulo"),
+                prefs.getInt(KEY_WEATHER_TEMP, 22),
+                prefs.getInt(KEY_WEATHER_HIGH, 26),
+                prefs.getInt(KEY_WEATHER_LOW, 17),
+                prefs.getInt(KEY_WEATHER_CODE, 0),
+                t);
+    }
+
+    void saveWeather(WeatherSnapshot snap) {
+        prefs.edit()
+                .putString(KEY_WEATHER_CITY, snap.city)
+                .putInt(KEY_WEATHER_TEMP, snap.tempC)
+                .putInt(KEY_WEATHER_HIGH, snap.highC)
+                .putInt(KEY_WEATHER_LOW, snap.lowC)
+                .putInt(KEY_WEATHER_CODE, snap.wmoCode)
+                .putLong(KEY_WEATHER_TIME, snap.fetchedAt)
+                .apply();
+    }
 
     List<Integer> androidWidgetIds() {
         String raw = prefs.getString(KEY_ANDROID_WIDGETS, "");
@@ -290,6 +412,11 @@ final class AppCatalog {
         return s == null ? Collections.emptySet() : s;
     }
 
+    private Set<String> folderPackages() {
+        Set<String> s = prefs.getStringSet(KEY_FOLDER_PKGS, null);
+        return s == null ? Collections.emptySet() : s;
+    }
+
     private List<String> savedDockPackages() {
         String raw = prefs.getString(KEY_DOCK, "");
         if (raw == null || raw.isEmpty()) return Collections.emptyList();
@@ -319,45 +446,54 @@ final class AppCatalog {
         for (String h : hints) {
             for (AppItem a : allApps) {
                 if (exclude.contains(a.pkg)) continue;
-                String p = a.pkg.toLowerCase(Locale.ROOT);
-                if (p.contains(h)) return a;
+                if (a.pkg.toLowerCase(Locale.ROOT).contains(h)) return a;
             }
         }
         return null;
     }
 
     private static Category classify(ApplicationInfo info, String pkg, String label) {
+        String p = (pkg + " " + label).toLowerCase(Locale.ROOT);
+        if (containsAny(p, "camera", "photo", "gallery", "snapseed", "lightroom", "canva",
+                "capcut", "editor", "sketch", "draw", "picsart", "vsco"))
+            return Category.CREATIVITY;
+        if (containsAny(p, "health", "fitness", "strava", "mi.health", "wearable", "sleep",
+                "workout", "nike", "samsunghealth", "zepp"))
+            return Category.HEALTH;
+        if (containsAny(p, "whatsapp", "instagram", "telegram", "discord", "facebook", "twitter",
+                "threads", "snapchat", "messenger", "tiktok", "reddit", "signal", "dialer",
+                "phone", "telecom", "messaging", "mms"))
+            return Category.SOCIAL;
+        if (containsAny(p, "spotify", "youtube", "netflix", "music", "video", "twitch", "prime",
+                "disney", "podcast", "vlc", "play.store", "vending", "hbo", "globoplay", "crunchyroll"))
+            return Category.ENTERTAINMENT;
+        if (containsAny(p, "news", "books", "kindle", "maps", "translate", "weather", "stocks",
+                "wikipedia", "medium", "reader", "g1", "uol"))
+            return Category.INFO;
+        if (containsAny(p, "mail", "gmail", "calendar", "notes", "docs", "sheets", "drive",
+                "office", "notion", "slack", "teams", "zoom", "bank", "nubank", "inter", "itau",
+                "bradesco", "santander", "mercado", "picpay", "pagbank", "wallet", "files",
+                "contacts", "browser", "chrome", "firefox", "brave"))
+            return Category.PRODUCTIVITY;
+        if (containsAny(p, "settings", "clock", "calc", "compass", "recorder", "scanner", "miui",
+                "xiaomi", "security", "cleaner", "remote", "home", "authenticator", "vpn"))
+            return Category.UTILITIES;
         if (Build.VERSION.SDK_INT >= 26 && info != null) {
             switch (info.category) {
                 case ApplicationInfo.CATEGORY_GAME: return Category.GAMES;
                 case ApplicationInfo.CATEGORY_SOCIAL: return Category.SOCIAL;
                 case ApplicationInfo.CATEGORY_AUDIO:
-                case ApplicationInfo.CATEGORY_VIDEO:
-                case ApplicationInfo.CATEGORY_IMAGE: return Category.MEDIA;
+                case ApplicationInfo.CATEGORY_VIDEO: return Category.ENTERTAINMENT;
+                case ApplicationInfo.CATEGORY_IMAGE: return Category.CREATIVITY;
                 case ApplicationInfo.CATEGORY_PRODUCTIVITY: return Category.PRODUCTIVITY;
                 case ApplicationInfo.CATEGORY_MAPS:
-                case ApplicationInfo.CATEGORY_NEWS: return Category.TOOLS;
+                case ApplicationInfo.CATEGORY_NEWS: return Category.INFO;
                 default: break;
             }
         }
-        String p = (pkg + " " + label).toLowerCase(Locale.ROOT);
-        if (containsAny(p, "whatsapp", "instagram", "telegram", "discord", "facebook", "twitter",
-                "x.com", "threads", "snapchat", "messenger", "tiktok", "reddit", "signal"))
-            return Category.SOCIAL;
-        if (containsAny(p, "spotify", "youtube", "netflix", "music", "photo", "gallery", "camera",
-                "video", "twitch", "prime", "disney", "podcast", "vlc"))
-            return Category.MEDIA;
         if (containsAny(p, "game", "roblox", "minecraft", "genshin", "clash", "pubg", "brawl",
-                "steam", "epic", "playgames"))
+                "freefire", "codm", "steam", "epic", "playgames"))
             return Category.GAMES;
-        if (containsAny(p, "mail", "gmail", "calendar", "notes", "docs", "sheets", "drive",
-                "office", "notion", "slack", "teams", "zoom", "bank", "nubank", "inter", "itau",
-                "bradesco", "santander", "mercado", "pix"))
-            return Category.PRODUCTIVITY;
-        if (containsAny(p, "settings", "clock", "calc", "files", "browser", "chrome", "firefox",
-                "maps", "weather", "compass", "recorder", "scanner", "miui", "xiaomi", "dialer",
-                "contacts", "phone", "messaging"))
-            return Category.TOOLS;
         return Category.OTHER;
     }
 

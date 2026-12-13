@@ -26,8 +26,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Full-screen Spotlight quick search overlay with live filtering, most-used suggestions,
- * backdrop blur on Android 12+, and instant keyboard launch.
+ * Full-screen Spotlight quick search overlay with frosted glass search pill, live filtering,
+ * most-used suggestions, and backdrop blur.
  */
 final class SpotlightOverlay extends FrameLayout {
     interface Callbacks {
@@ -60,11 +60,10 @@ final class SpotlightOverlay extends FrameLayout {
         int side = theme.dp(18);
         content.setPadding(side, topInset + theme.dp(16), side, bottomInset + theme.dp(16));
 
-        // Glass search input bar.
         LinearLayout searchBar = new LinearLayout(c);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
-        searchBar.setBackground(theme.modalDrawable(24));
+        searchBar.setBackground(theme.modalDrawable(searchBar, 24));
         searchBar.setPadding(theme.dp(16), theme.dp(4), theme.dp(10), theme.dp(4));
         searchBar.setClickable(true);
 
@@ -97,10 +96,9 @@ final class SpotlightOverlay extends FrameLayout {
         content.addView(searchBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Glass results container.
         LinearLayout card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(theme.modalDrawable(26));
+        card.setBackground(theme.modalDrawable(card, 28));
         int cp = theme.dp(16);
         card.setPadding(cp, theme.dp(14), cp, cp);
         card.setClickable(true);
@@ -212,7 +210,7 @@ final class SpotlightOverlay extends FrameLayout {
     }
 
     private void renderGrid(Context c, PackageManager pm, List<AppCatalog.AppItem> items) {
-        int iconSize = theme.dp(54);
+        int iconSize = theme.dp(56);
         for (int i = 0; i < items.size(); i += 4) {
             LinearLayout row = new LinearLayout(c);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -234,7 +232,7 @@ final class SpotlightOverlay extends FrameLayout {
 
                     TextView label = new TextView(c);
                     label.setText(item.label);
-                    label.setTextSize(11);
+                    label.setTextSize(11.5f);
                     label.setTextColor(theme.textPrimary);
                     label.setSingleLine(true);
                     label.setEllipsize(TextUtils.TruncateAt.END);

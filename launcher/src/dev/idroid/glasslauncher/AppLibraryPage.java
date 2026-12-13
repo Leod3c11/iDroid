@@ -2,7 +2,6 @@
 
 package dev.idroid.glasslauncher;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
@@ -21,15 +20,17 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Last workspace page: categorized Liquid Glass App Library with 2×2 folder cards
- * (direct-launch icons + expandable category view) and quick access to Search & Settings.
+ * Categorized Liquid Glass App Library page matching the reference geometry:
+ * full-width frosted search pill ("App Library"), 2-column square frosted glass folder
+ * cards with crisp specular rims, 3 direct-launch squircles + 2×2 mini cluster, and
+ * centered white category captions underneath.
  */
 final class AppLibraryPage {
     interface Callbacks {
         void onLaunchApp(AppCatalog.AppItem item);
         void onLongPressApp(AppCatalog.AppItem item, View anchor);
         void onOpenSearch();
-        void onOpenSettings();
+        void onOpenCategory(AppCatalog.Category cat, List<AppCatalog.AppItem> items);
     }
 
     private AppLibraryPage() { }
@@ -42,51 +43,32 @@ final class AppLibraryPage {
 
         LinearLayout body = new LinearLayout(c);
         body.setOrientation(LinearLayout.VERTICAL);
-        int side = theme.dp(18);
-        body.setPadding(side, topInset + theme.dp(14), side, bottomInset + theme.dp(24));
+        int side = theme.dp(20);
+        body.setPadding(side, topInset + theme.dp(14), side, bottomInset + theme.dp(28));
 
-        // Top search bar + settings button row.
-        LinearLayout topBar = new LinearLayout(c);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-
+        // Full-width centered frosted search pill matching reference screenshot 3.
         TextView searchPill = new TextView(c);
         searchPill.setText("🔍  " + c.getString(R.string.library_title));
-        searchPill.setTextSize(15);
-        searchPill.setTextColor(theme.textSecondary);
-        searchPill.setGravity(Gravity.CENTER_VERTICAL);
-        searchPill.setPadding(theme.dp(16), 0, theme.dp(16), 0);
-        searchPill.setBackground(theme.pillDrawable());
+        searchPill.setTextSize(17);
+        searchPill.setTextColor(0xD8FFFFFF);
+        searchPill.setGravity(Gravity.CENTER);
+        searchPill.setBackground(theme.pillDrawable(searchPill));
         GlassTheme.attachSpringFeedback(searchPill);
         searchPill.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             cb.onOpenSearch();
         });
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, theme.dp(44), 1);
-        topBar.addView(searchPill, slp);
+        body.addView(searchPill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, theme.dp(46)));
 
-        TextView gear = new TextView(c);
-        gear.setText("⚙");
-        gear.setTextSize(20);
-        gear.setTextColor(theme.textPrimary);
-        gear.setGravity(Gravity.CENTER);
-        gear.setBackground(theme.pillDrawable());
-        GlassTheme.attachSpringFeedback(gear);
-        gear.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            cb.onOpenSettings();
-        });
-        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(theme.dp(44), theme.dp(44));
-        glp.leftMargin = theme.dp(10);
-        topBar.addView(gear, glp);
-        body.addView(topBar);
-
-        // Build non-empty categories into a 2-column grid of glass folder cards.
         Map<AppCatalog.Category, List<AppCatalog.AppItem>> map = catalog.byCategory();
         List<AppCatalog.Category> active = new ArrayList<>();
         for (Map.Entry<AppCatalog.Category, List<AppCatalog.AppItem>> e : map.entrySet()) {
             if (!e.getValue().isEmpty()) active.add(e.getKey());
         }
+
+        int colGap = theme.dp(18);
+        int cardSide = Math.max(theme.dp(140), (theme.screenW - side * 2 - colGap) / 2);
 
         PackageManager pm = c.getPackageManager();
         for (int i = 0; i < active.size(); i += 2) {
@@ -94,19 +76,18 @@ final class AppLibraryPage {
             row.setOrientation(LinearLayout.HORIZONTAL);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = theme.dp(18);
+            rlp.topMargin = theme.dp(i == 0 ? 22 : 18);
 
             AppCatalog.Category leftCat = active.get(i);
-            row.addView(buildCategoryCard(c, pm, theme, leftCat, map.get(leftCat), cb),
-                    cardColumnParams(theme, 0));
+            row.addView(buildCategoryCard(c, pm, theme, cardSide, leftCat, map.get(leftCat), cb),
+                    colParams(0));
 
             if (i + 1 < active.size()) {
                 AppCatalog.Category rightCat = active.get(i + 1);
-                row.addView(buildCategoryCard(c, pm, theme, rightCat, map.get(rightCat), cb),
-                        cardColumnParams(theme, theme.dp(14)));
+                row.addView(buildCategoryCard(c, pm, theme, cardSide, rightCat, map.get(rightCat), cb),
+                        colParams(colGap));
             } else {
-                View spacer = new View(c);
-                row.addView(spacer, cardColumnParams(theme, theme.dp(14)));
+                row.addView(new View(c), colParams(colGap));
             }
             body.addView(row, rlp);
         }
@@ -115,13 +96,13 @@ final class AppLibraryPage {
         return scroll;
     }
 
-    private static LinearLayout.LayoutParams cardColumnParams(GlassTheme theme, int leftMargin) {
+    private static LinearLayout.LayoutParams colParams(int leftMargin) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
         lp.leftMargin = leftMargin;
         return lp;
     }
 
-    private static View buildCategoryCard(Context c, PackageManager pm, GlassTheme theme,
+    private static View buildCategoryCard(Context c, PackageManager pm, GlassTheme theme, int cardSide,
                                           AppCatalog.Category cat, List<AppCatalog.AppItem> items,
                                           Callbacks cb) {
         LinearLayout wrap = new LinearLayout(c);
@@ -130,12 +111,13 @@ final class AppLibraryPage {
 
         LinearLayout card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(theme.cardDrawable(28));
-        int pad = theme.dp(12);
+        card.setGravity(Gravity.CENTER);
+        card.setBackground(theme.cardDrawable(card, 30));
+        int pad = Math.round(cardSide * 0.085f);
         card.setPadding(pad, pad, pad, pad);
 
-        int iconSize = theme.dp(56);
-        int gap = theme.dp(10);
+        int gap = Math.round(cardSide * 0.065f);
+        int iconSize = (cardSide - pad * 2 - gap) / 2;
 
         LinearLayout topRow = new LinearLayout(c);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -160,7 +142,7 @@ final class AppLibraryPage {
             fourth = slotView(c, pm, theme, items.get(3), iconSize, cb);
         } else if (items.size() > 4) {
             fourth = buildMiniCluster(c, pm, theme, items.subList(3, Math.min(items.size(), 7)),
-                    iconSize, () -> showCategoryModal(c, pm, theme, cat, items, cb));
+                    iconSize, () -> cb.onOpenCategory(cat, items));
         } else {
             fourth = new View(c);
         }
@@ -169,14 +151,16 @@ final class AppLibraryPage {
         botRow.addView(fourth, f4lp);
         card.addView(botRow, brlp);
 
-        card.setOnClickListener(v -> showCategoryModal(c, pm, theme, cat, items, cb));
-        wrap.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            cb.onOpenCategory(cat, items);
+        });
+        wrap.addView(card, new LinearLayout.LayoutParams(cardSide, cardSide));
 
         TextView name = new TextView(c);
         name.setText(cat.labelRes);
-        name.setTextSize(13);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTextSize(12.5f);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         name.setTextColor(0xF0FFFFFF);
         name.setShadowLayer(4f, 0f, 1.5f, 0x80000000);
         name.setSingleLine(true);
@@ -214,8 +198,8 @@ final class AppLibraryPage {
         LinearLayout box = new LinearLayout(c);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        int mini = (sizePx - theme.dp(6)) / 2;
-        int gap = theme.dp(4);
+        int gap = Math.max(3, sizePx / 12);
+        int mini = (sizePx - gap) / 2;
         for (int r = 0; r < 2; r++) {
             LinearLayout row = new LinearLayout(c);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -244,69 +228,5 @@ final class AppLibraryPage {
             onOpen.run();
         });
         return box;
-    }
-
-    private static void showCategoryModal(Context c, PackageManager pm, GlassTheme theme,
-                                          AppCatalog.Category cat, List<AppCatalog.AppItem> items,
-                                          Callbacks cb) {
-        ScrollView scroll = new ScrollView(c);
-        LinearLayout grid = new LinearLayout(c);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        int pad = theme.dp(16);
-        grid.setPadding(pad, pad, pad, pad);
-
-        int iconSize = theme.dp(56);
-        final AlertDialog[] dialogRef = new AlertDialog[1];
-        for (int i = 0; i < items.size(); i += 4) {
-            LinearLayout row = new LinearLayout(c);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) rlp.topMargin = theme.dp(14);
-            for (int col = 0; col < 4; col++) {
-                int idx = i + col;
-                if (idx < items.size()) {
-                    AppCatalog.AppItem item = items.get(idx);
-                    LinearLayout cell = new LinearLayout(c);
-                    cell.setOrientation(LinearLayout.VERTICAL);
-                    cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                    ImageView iv = new ImageView(c);
-                    iv.setImageBitmap(theme.renderSquircleIcon(item.id(), item.loadDrawable(pm), iconSize));
-                    cell.addView(iv, new LinearLayout.LayoutParams(iconSize, iconSize));
-
-                    TextView lbl = new TextView(c);
-                    lbl.setText(item.label);
-                    lbl.setTextSize(11);
-                    lbl.setSingleLine(true);
-                    lbl.setEllipsize(TextUtils.TruncateAt.END);
-                    lbl.setGravity(Gravity.CENTER);
-                    LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    llp.topMargin = theme.dp(5);
-                    cell.addView(lbl, llp);
-
-                    GlassTheme.attachSpringFeedback(cell);
-                    cell.setOnClickListener(v -> {
-                        if (dialogRef[0] != null) dialogRef[0].dismiss();
-                        cb.onLaunchApp(item);
-                    });
-                    cell.setOnLongClickListener(v -> {
-                        if (dialogRef[0] != null) dialogRef[0].dismiss();
-                        cb.onLongPressApp(item, v);
-                        return true;
-                    });
-                    row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-                } else {
-                    row.addView(new View(c), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-                }
-            }
-            grid.addView(row, rlp);
-        }
-        scroll.addView(grid);
-        dialogRef[0] = new AlertDialog.Builder(c)
-                .setTitle(cat.labelRes)
-                .setView(scroll)
-                .setPositiveButton(R.string.done, null)
-                .show();
     }
 }
