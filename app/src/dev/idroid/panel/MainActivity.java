@@ -374,7 +374,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openCameraLink() {
-        if (camera != null || LauncherMode.isEnabled(this)) return;
+        if (camera != null || LauncherMode.isEnabled(this) || !Gpu.isGuestCameraEnabled(this)) return;
         try { camera = new CameraLink(this); }
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
     }

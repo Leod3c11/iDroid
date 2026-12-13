@@ -278,10 +278,10 @@ func makeDisk(root, ikernel string) error {
 // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
 // during boot. Labels the system has disabled itself are kept.
 func disableDaemons(dir string, watch bool) error {
-	return disableDaemonsFor(dir, watch, false)
+	return disableDaemonsFor(dir, watch, false, false)
 }
 
-func disableDaemonsFor(dir string, watch, launcher bool) error {
+func disableDaemonsFor(dir string, watch, launcher, noCamera bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -305,7 +305,7 @@ func disableDaemonsFor(dir string, watch, launcher bool) error {
 			delete(disabled, label)
 		}
 	}
-	for _, label := range disabledLabelsFor(watch, launcher) {
+	for _, label := range disabledLabelsFor(watch, launcher, noCamera) {
 		disabled[label] = true
 	}
 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")

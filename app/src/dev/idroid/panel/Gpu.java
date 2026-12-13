@@ -3,23 +3,32 @@
 package dev.idroid.panel;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.hardware.display.DisplayManager;
+import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /**
  * Hardware rendering (gpu/README.md): the GPU's host, a process of this app beside iOS's.
@@ -43,16 +52,42 @@ final class Gpu {
 
     private Gpu() { }
 
-    /**
-     * Mesa's Turnip and what loads it (scripts/build-gpu.sh driver; gpu/README.md), where the
-     * package carries them: the driver the host takes, through libidroid_vulkan.so and
-     * libadrenotools (gpu-host --driver), where the device's own is below metal2vulkan's floor,
-     * as Qualcomm's for the Adreno 740 is (no shaderInt64).
-     */
+    /** Bundled Mesa Turnip (Adreno KGSL) and Mesa PanVK (ARM Mali kbase) drivers, plus the loader shim. */
     static final String TURNIP = "libvulkan_freedreno.so";
+    static final String PANVK = "libvulkan_panfrost.so";
     private static final String SHIM = "libidroid_vulkan.so";
-    /** Beside the root: the driver the last host that took a device had, "turnip" or "system". */
+    /** Beside the root: the driver the last host that took a device had. */
     private static final String DRIVER = "gpu-driver";
+    /** App-private directory storing a user-imported custom Vulkan ICD (.so). */
+    private static final String CUSTOM_DIR = "gpu-custom";
+    private static final String PREF_DRIVER = "gpu_driver_pref";
+    private static final String PREF_CUSTOM_SO = "gpu_custom_so";
+    private static final String PREF_CUSTOM_NAME = "gpu_custom_name";
+    private static final String PREF_GUEST_CAMERA = "guest_camera_enabled";
+
+    enum DriverPreference {
+        AUTO(R.string.settings_gpu_driver_auto),
+        PANVK(R.string.settings_gpu_driver_panvk),
+        SYSTEM(R.string.settings_gpu_driver_system),
+        TURNIP(R.string.settings_gpu_driver_turnip),
+        CUSTOM(R.string.settings_gpu_driver_custom);
+
+        final int label;
+
+        DriverPreference(int label) { this.label = label; }
+
+        static DriverPreference current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                    .getString(PREF_DRIVER, AUTO.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return AUTO; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                    .putString(PREF_DRIVER, name()).apply();
+        }
+    }
 
     enum TurnipMode {
         SAFE(R.string.settings_turnip_safe, "TU_DEBUG=noubwc"),
@@ -81,15 +116,243 @@ final class Gpu {
     }
 
     /**
+     * Mesa PanVK (ARM Mali / Immortalis kbase) runtime modes.
+     * - FAST: zero-copy Android WSI via libadrenotools (automatically verified and retried with
+     *   --driver-direct if the Android linker bypasses libadrenotools), Tiler OOM IR enabled,
+     *   full VK_EXT_shader_tile_image + VK_EXT_attachment_feedback_loop_layout.
+     * - DIRECT: explicit Direct ICD (--driver-direct) + Tiler OOM IR + shader_tile_image.
+     * - SAFE_RENDERPASS: disables feedback_loop/tile_image so metal2vulkan uses the proven
+     *   own-inputs VkRenderPass + rasterization_order path.
+     * - DIRECT_SAFE: Direct ICD + own-inputs VkRenderPass.
+     * - EXACT_COMPAT: Direct ICD + own-inputs VkRenderPass + exact BC decode + no Tiler IR.
+     */
+    enum PanvkMode {
+        FAST(R.string.settings_panvk_fast, false, "PANVK_KBASE_TILER_IR=1"),
+        DIRECT(R.string.settings_panvk_direct, true, "PANVK_KBASE_TILER_IR=1"),
+        SAFE_RENDERPASS(R.string.settings_panvk_safe, false, "PANVK_KBASE_TILER_IR=1", "M2V_NO_FEEDBACK_LOOP=1"),
+        DIRECT_SAFE(R.string.settings_panvk_direct_safe, true, "PANVK_KBASE_TILER_IR=1", "M2V_NO_FEEDBACK_LOOP=1"),
+        EXACT_COMPAT(R.string.settings_panvk_exact, true, "M2V_NO_FEEDBACK_LOOP=1",
+                "PANVK_KBASE_TILER_IR=0", "PANVK_BC_MODE=exact", "PANVK_BC_AFRC=0");
+
+        private static final String PREF = "panvk_mode";
+        final int label;
+        final boolean direct;
+        private final String[] env;
+
+        PanvkMode(int label, boolean direct, String... env) {
+            this.label = label;
+            this.direct = direct;
+            this.env = env;
+        }
+
+        static PanvkMode current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, FAST.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return FAST; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
+    private enum DriverChoice {
+        SYSTEM("system"),
+        PANVK("panvk"),
+        TURNIP("turnip"),
+        CUSTOM("custom");
+
+        final String key;
+        DriverChoice(String key) { this.key = key; }
+    }
+
+    private static final class Attempt {
+        final DriverChoice choice;
+        final boolean forceDirect;
+
+        Attempt(DriverChoice choice, boolean forceDirect) {
+            this.choice = choice;
+            this.forceDirect = forceDirect;
+        }
+
+        String label() {
+            return choice.key + (forceDirect ? " (direct ICD)" : "");
+        }
+    }
+
+    /** True when the device carries an ARM Mali/Immortalis GPU node or MediaTek Dimensity Mali SoC. */
+    static boolean isMaliDevice() {
+        if (new File("/dev/mali0").exists()) return true;
+        String hw = (Build.HARDWARE != null ? Build.HARDWARE : "").toLowerCase(Locale.ROOT);
+        if (hw.contains("mali") || hw.startsWith("mt6") || hw.startsWith("mt8")) return true;
+        if (Build.VERSION.SDK_INT >= 31) {
+            String soc = (Build.SOC_MODEL != null ? Build.SOC_MODEL : "").toLowerCase(Locale.ROOT);
+            String mfr = (Build.SOC_MANUFACTURER != null ? Build.SOC_MANUFACTURER : "").toLowerCase(Locale.ROOT);
+            if (mfr.contains("mediatek") || soc.startsWith("mt6") || soc.startsWith("mt8")) return true;
+        }
+        return false;
+    }
+
+    static boolean hasHost(Context c) {
+        return new File(c.getApplicationInfo().nativeLibraryDir, HOST).exists();
+    }
+
+    static boolean carriesShim(Context c) {
+        return new File(c.getApplicationInfo().nativeLibraryDir, SHIM).exists();
+    }
+
+    static boolean carriesTurnip(Context c) {
+        File libs = new File(c.getApplicationInfo().nativeLibraryDir);
+        return new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
+    }
+
+    static boolean carriesPanvk(Context c) {
+        File libs = new File(c.getApplicationInfo().nativeLibraryDir);
+        return new File(libs, PANVK).exists() && new File(libs, SHIM).exists();
+    }
+
+    static File customDriverFile(Context c) {
+        String file = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF_CUSTOM_SO, null);
+        if (file == null || file.isEmpty() || file.contains("/") || file.contains("..")) return null;
+        File f = new File(new File(c.getFilesDir(), CUSTOM_DIR), file);
+        return f.isFile() && f.length() > 64 ? f : null;
+    }
+
+    static boolean hasCustomDriver(Context c) {
+        return carriesShim(c) && customDriverFile(c) != null;
+    }
+
+    static String customDriverName(Context c) {
+        File f = customDriverFile(c);
+        if (f == null) return null;
+        String name = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF_CUSTOM_NAME, null);
+        return name != null && !name.isEmpty() ? name : f.getName();
+    }
+
+    static void clearCustomDriver(Context c) {
+        File dir = new File(c.getFilesDir(), CUSTOM_DIR);
+        File[] files = dir.listFiles();
+        if (files != null) for (File f : files) f.delete();
+        SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = prefs.edit().remove(PREF_CUSTOM_SO).remove(PREF_CUSTOM_NAME);
+        if (DriverPreference.current(c) == DriverPreference.CUSTOM) ed.putString(PREF_DRIVER, DriverPreference.AUTO.name());
+        ed.apply();
+    }
+
+    /**
+     * Imports a custom arm64 Vulkan driver (.so or adrenotools/.adpkg .zip) into app-private
+     * storage and selects DriverPreference.CUSTOM. Returns the display name of the imported driver.
+     */
+    static String importCustomDriver(Context c, Uri uri) throws IOException {
+        if (uri == null) throw new IOException("No file selected");
+        String sourceName = Installer.displayName(c, uri);
+        if (sourceName == null || sourceName.trim().isEmpty()) sourceName = "custom_vulkan.so";
+        byte[] raw;
+        try (InputStream in = c.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("Cannot open selected file");
+            raw = readBounded(in, 96 << 20);
+        }
+        if (raw.length < 64) throw new IOException("Selected file is too small");
+
+        byte[] elfBytes = null;
+        String soName = null;
+        String metaName = null;
+        if (raw[0] == 'P' && raw[1] == 'K') {
+            try (ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(raw))) {
+                for (ZipEntry e; (e = zin.getNextEntry()) != null; ) {
+                    if (e.isDirectory()) continue;
+                    String entry = e.getName();
+                    String base = entry.contains("/") ? entry.substring(entry.lastIndexOf('/') + 1) : entry;
+                    if ("meta.json".equalsIgnoreCase(base)) {
+                        byte[] meta = readBounded(zin, 65536);
+                        try {
+                            org.json.JSONObject obj = new org.json.JSONObject(new String(meta, StandardCharsets.UTF_8));
+                            String n = obj.optString("name", "").trim();
+                            String v = obj.optString("driverVersion", "").trim();
+                            if (!n.isEmpty()) metaName = v.isEmpty() ? n : n + " (" + v + ")";
+                        } catch (org.json.JSONException ignored) { }
+                    } else if (base.endsWith(".so")) {
+                        byte[] candidate = readBounded(zin, 96 << 20);
+                        if (!isArm64Elf(candidate)) continue;
+                        boolean preferred = base.toLowerCase(Locale.ROOT).contains("vulkan");
+                        boolean currentPreferred = soName != null && soName.toLowerCase(Locale.ROOT).contains("vulkan");
+                        if (elfBytes == null || (preferred && !currentPreferred)
+                                || (preferred == currentPreferred && candidate.length > elfBytes.length)) {
+                            elfBytes = candidate;
+                            soName = base;
+                        }
+                    }
+                }
+            }
+            if (elfBytes == null) throw new IOException("ZIP archive contains no arm64 Vulkan .so driver");
+        } else if (isArm64Elf(raw)) {
+            elfBytes = raw;
+            soName = sourceName.endsWith(".so") ? sourceName : "libvulkan_custom.so";
+        } else {
+            throw new IOException("Not a valid arm64 ELF .so or driver ZIP package");
+        }
+
+        String safeName = soName.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!safeName.endsWith(".so")) safeName += ".so";
+        File dir = new File(c.getFilesDir(), CUSTOM_DIR);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create driver directory");
+        File[] existing = dir.listFiles();
+        if (existing != null) for (File old : existing) old.delete();
+        File dst = new File(dir, safeName);
+        File tmp = new File(dir, safeName + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(elfBytes);
+        }
+        tmp.setReadable(true, false);
+        tmp.setExecutable(true, false);
+        tmp.setWritable(false, false);
+        if (!tmp.renameTo(dst)) {
+            tmp.delete();
+            throw new IOException("Cannot place driver file");
+        }
+        String label = metaName != null ? metaName : safeName;
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                .putString(PREF_CUSTOM_SO, safeName)
+                .putString(PREF_CUSTOM_NAME, label)
+                .putString(PREF_DRIVER, DriverPreference.CUSTOM.name())
+                .apply();
+        return label;
+    }
+
+    private static boolean isArm64Elf(byte[] b) {
+        if (b == null || b.length < 20) return false;
+        if (b[0] != 0x7f || b[1] != 'E' || b[2] != 'L' || b[3] != 'F') return false;
+        if (b[4] != 2 || b[5] != 1) return false; // ELFCLASS64, little-endian
+        int machine = (b[18] & 0xff) | ((b[19] & 0xff) << 8);
+        return machine == 183; // EM_AARCH64
+    }
+
+    /**
+     * Whether the guest camera provider + cameracaptured daemon should run.
+     * Defaults to off on Mali devices where cameracaptured prewarms thousands of compute
+     * pipelines at boot and contends with backboardd on the GPU; users can toggle it anytime.
+     */
+    static boolean isGuestCameraEnabled(Context c) {
+        SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        if (prefs.contains(PREF_GUEST_CAMERA)) return prefs.getBoolean(PREF_GUEST_CAMERA, false);
+        return !isMaliDevice();
+    }
+
+    static void setGuestCameraEnabled(Context c, boolean enabled) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_GUEST_CAMERA, enabled).apply();
+    }
+
+    /** Last recorded working driver key ("panvk", "turnip", "custom", "system"), or null. */
+    static String lastActiveDriver(Context c) {
+        List<String> lines = Kernel.lines(new File(Kernel.home(c), DRIVER));
+        return lines.isEmpty() ? null : lines.get(0);
+    }
+
+    /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
      * where there is no host to start (a package built without it, a file `no-gpu` beside
-     * the root, a GPU the library does not take): iOS then draws on the CPU. The driver the
-     * last boot's host had is tried first, then the other, where the package carries Turnip.
-     * A watch's system asks less of a GPU than a phone's: where no driver's device is over
-     * metal2vulkan's floor, its host is tried once more under the small floor (floor.rs,
-     * `small`: ARM's Mali-G78 is over that one), and then draws for the apps alone, the window
-     * server compositing on the CPU (`--gpu-not backboardd`; the translator refuses the
-     * two-plane blends it composites with).
+     * the root, a GPU the library does not take): iOS then draws on the CPU.
      */
     static List<String> start(Context c, File home, PhoneDisplay display) {
         String libs = c.getApplicationInfo().nativeLibraryDir;
@@ -110,21 +373,13 @@ final class Gpu {
             boolean watch = Device.current(c) == Device.WATCH;
             boolean stuck = false;
             for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : drivers(c, home)) {
+            for (Attempt attempt : attempts(c, home)) {
                 boolean small = pass == 1;
-                // The frames go to this app's window through the relay the package carries for a
-                // host of another user (the development boot's): for this one it only connects.
-                // For debugging, a file gpu-host.args beside the root, one argument a line: the
-                // host's options in place of -v (--trace: a line for each command buffer), after
-                // the driver's, so that they can change them.
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+                cmd.addAll(driverArgs(c, attempt));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
-                // The pictures are the guest's panel (--mode): the app lays the panel out by
-                // them, and the identity says what the guest was told to draw. A watch's stay the
-                // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
                 if (device == Device.MAC) {
                     int[] geom = Device.macPanelGeometry(c);
                     Collections.addAll(cmd, "--mode", geom[0] + "x" + geom[1]);
@@ -138,18 +393,23 @@ final class Gpu {
                 Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
                 long from = log.length();
                 Process p = launch(cmd, dir, log, small);
-                // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
-                    Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
+                    if (!attempt.forceDirect && !confirmedCustomDriver(log, from, attempt.choice)) {
+                        Log.w(TAG, "GPU driver " + attempt.label()
+                                + " did not intercept vendor HAL; retrying with Direct ICD");
+                        boolean ended = end(p);
+                        if (!ended) { stuck = true; break; }
+                        continue;
+                    }
+                    Log.i(TAG, "the GPU's host is up (" + attempt.label()
                             + (small ? ", for the apps alone" : "") + ")");
-                    remember(c, home, turnip);
+                    remember(c, home, attempt.choice);
                     List<String> o = options(c, home);
                     if (small) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
                 boolean ended = end(p);
-                Log.w(TAG, "the GPU's host did not start with " + (turnip ? "Turnip" : "the device's driver"));
-                // One that has not ended may still hold the socket: no other is tried.
+                Log.w(TAG, "the GPU's host did not start with " + attempt.label());
                 if (!ended) { stuck = true; break; }
             }
             Log.w(TAG, "no GPU's host (files/gpu-host.log): drawing on the CPU");
@@ -163,10 +423,8 @@ final class Gpu {
     enum Probe { YES, APPS, NO_HOST, REFUSED }
 
     /**
-     * Can this device's GPU draw for iOS? The host is started as a boot starts it (without
-     * the display, on a socket of its own) and asked nothing: it listens once the library
-     * has taken the device. With the device's driver, then with Turnip where the package
-     * carries it. A few seconds; not on the main thread.
+     * Can this device's GPU draw for iOS? Runs gpu-host on a dedicated probe socket with the
+     * selected driver order and records the result to files/gpu-probe.log.
      */
     static Probe probe(Context c) {
         File host = new File(c.getApplicationInfo().nativeLibraryDir, HOST);
@@ -179,18 +437,22 @@ final class Gpu {
             boolean watch = Device.current(c) == Device.WATCH;
             boolean stuck = false;
             for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : drivers(c, null)) {
+            for (Attempt attempt : attempts(c, null)) {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+                cmd.addAll(driverArgs(c, attempt));
                 Collections.addAll(cmd, "-v", SOCKET + "-probe");
                 long from = log.length();
                 Process p = launch(cmd, dir, log, pass == 1);
                 boolean up = listens(p, log, from, SOCKET + "-probe");
+                boolean matched = up && (attempt.forceDirect || confirmedCustomDriver(log, from, attempt.choice));
                 boolean ended = end(p);
-                if (up) {
-                    remember(c, home, turnip);
+                if (matched) {
+                    remember(c, home, attempt.choice);
                     return pass == 1 ? Probe.APPS : Probe.YES;
+                }
+                if (up && !matched) {
+                    Log.w(TAG, "probe: " + attempt.label() + " fell back to vendor HAL; trying next");
                 }
                 if (!ended) { stuck = true; break; }
             }
@@ -202,48 +464,112 @@ final class Gpu {
     }
 
     /**
-     * The drivers to try, in order: false for the device's own, true for Turnip. Turnip only
-     * where the package carries it; first where the last host that took a device had it, with
-     * this package and this system (`home`'s record, stamped: an update of either can change
-     * which driver takes the device, the device's own first again then; none given: the device's
-     * own first).
+     * Ordered list of driver attempts to try. For PanVK/custom drivers configured in adrenotools
+     * mode, appends an immediate Direct ICD retry right after the adrenotools attempt so Android 17
+     * linker-namespace changes never silently drop back to the vendor driver.
      */
-    private static List<Boolean> drivers(Context c, File home) {
-        boolean carried = carriesTurnip(c);
-        boolean last = carried && home != null
-                && Kernel.lines(new File(home, DRIVER)).equals(java.util.Arrays.asList("turnip", stamp(c)));
-        List<Boolean> order = new ArrayList<>();
-        order.add(last);
-        if (carried) order.add(!last);
-        return order;
+    private static List<Attempt> attempts(Context c, File home) {
+        DriverPreference pref = DriverPreference.current(c);
+        List<DriverChoice> choices = new ArrayList<>();
+        switch (pref) {
+            case PANVK:
+                if (carriesPanvk(c)) choices.add(DriverChoice.PANVK);
+                choices.add(DriverChoice.SYSTEM);
+                break;
+            case TURNIP:
+                if (carriesTurnip(c)) choices.add(DriverChoice.TURNIP);
+                choices.add(DriverChoice.SYSTEM);
+                break;
+            case CUSTOM:
+                if (hasCustomDriver(c)) choices.add(DriverChoice.CUSTOM);
+                choices.add(DriverChoice.SYSTEM);
+                break;
+            case SYSTEM:
+                choices.add(DriverChoice.SYSTEM);
+                break;
+            case AUTO:
+            default:
+                if (isMaliDevice() && carriesPanvk(c)) {
+                    choices.add(DriverChoice.PANVK);
+                    choices.add(DriverChoice.SYSTEM);
+                } else {
+                    boolean turnip = carriesTurnip(c);
+                    boolean lastTurnip = turnip && home != null
+                            && Kernel.lines(new File(home, DRIVER)).equals(Arrays.asList("turnip", stamp(c)));
+                    choices.add(lastTurnip ? DriverChoice.TURNIP : DriverChoice.SYSTEM);
+                    if (turnip) choices.add(lastTurnip ? DriverChoice.SYSTEM : DriverChoice.TURNIP);
+                }
+                break;
+        }
+        List<Attempt> out = new ArrayList<>();
+        for (DriverChoice ch : choices) {
+            if (ch == DriverChoice.PANVK) {
+                PanvkMode mode = PanvkMode.current(c);
+                if (mode.direct) {
+                    out.add(new Attempt(ch, true));
+                } else {
+                    out.add(new Attempt(ch, false));
+                    out.add(new Attempt(ch, true));
+                }
+            } else if (ch == DriverChoice.CUSTOM) {
+                out.add(new Attempt(ch, false));
+                out.add(new Attempt(ch, true));
+            } else {
+                out.add(new Attempt(ch, false));
+            }
+        }
+        return out;
     }
 
-    static boolean carriesTurnip(Context c) {
-        File libs = new File(c.getApplicationInfo().nativeLibraryDir);
-        return new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
-    }
-
-    /**
-     * The host's options for a driver: none for the device's own; for Turnip, --driver and the
-     * selected mode. By default its buffers are uncompressed (TU_DEBUG=noubwc). With UBWC,
-     * both drivers must set TP_UBWC_FLAG_HINT alike. Where they differ, SurfaceFlinger can show
-     * diamond-shaped black dots (docs/gpu/adreno-740-turnip.md). gpu-host.args comes after these
-     * options and can override them for debugging.
-     */
-    private static List<String> driver(Context c, boolean turnip) {
+    private static List<String> driverArgs(Context c, Attempt attempt) {
         List<String> o = new ArrayList<>();
-        if (!turnip) return o;
-        for (String env : TurnipMode.current(c).env) Collections.addAll(o, "--env", env);
-        Collections.addAll(o, "--driver", c.getApplicationInfo().nativeLibraryDir);
+        String libs = c.getApplicationInfo().nativeLibraryDir;
+        switch (attempt.choice) {
+            case SYSTEM:
+                return o;
+            case TURNIP:
+                for (String env : TurnipMode.current(c).env) Collections.addAll(o, "--env", env);
+                Collections.addAll(o, "--driver", libs + "/" + TURNIP);
+                if (attempt.forceDirect) o.add("--driver-direct");
+                return o;
+            case PANVK:
+                for (String env : PanvkMode.current(c).env) Collections.addAll(o, "--env", env);
+                Collections.addAll(o, "--driver", libs + "/" + PANVK);
+                if (attempt.forceDirect) o.add("--driver-direct");
+                return o;
+            case CUSTOM: {
+                File f = customDriverFile(c);
+                if (f != null) {
+                    Collections.addAll(o, "--driver", f.getPath());
+                    if (attempt.forceDirect) o.add("--driver-direct");
+                }
+                return o;
+            }
+        }
         return o;
     }
 
+    /** Verifies via reims-vgpu's Vulkan device line that a custom driver actually intercepted Vulkan. */
+    private static boolean confirmedCustomDriver(File log, long from, DriverChoice choice) {
+        if (choice == DriverChoice.SYSTEM) return true;
+        String slice = readSlice(log, from, 65536).toLowerCase(Locale.ROOT);
+        int idx = slice.indexOf("reims-vgpu: vulkan device:");
+        if (idx < 0) return true;
+        int end = slice.indexOf('\n', idx);
+        String line = end > idx ? slice.substring(idx, end) : slice.substring(idx);
+        if (choice == DriverChoice.PANVK) return line.contains("panvk") || line.contains("mesa");
+        if (choice == DriverChoice.TURNIP) return line.contains("turnip") || line.contains("freedreno") || line.contains("mesa");
+        // For user-imported custom drivers, ensure we did not silently stay on a vendor driver when
+        // libidroid_vulkan tried adrenotools; custom ARM/PanVK/Turnip builds carry Mesa/custom names.
+        return !line.contains("driver arm ") || slice.contains("loaded as direct icd");
+    }
+
     /** Records the driver that took the device, with this package's and this system's stamp. */
-    private static void remember(Context c, File home, boolean turnip) {
+    private static void remember(Context c, File home, DriverChoice choice) {
         if (home == null) return;
-        String record = (turnip ? "turnip" : "system") + "\n" + stamp(c) + "\n";
+        String record = choice.key + "\n" + stamp(c) + "\n";
         try (OutputStream out = new FileOutputStream(new File(home, DRIVER))) {
-            out.write(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(record.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             Log.w(TAG, "cannot record the GPU's driver", e);
         }
@@ -257,7 +583,7 @@ final class Gpu {
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             Log.w(TAG, "no package info", e);
         }
-        return installed + " " + android.os.Build.FINGERPRINT;
+        return installed + " " + Build.FINGERPRINT;
     }
 
     /**
@@ -296,7 +622,6 @@ final class Gpu {
             throws InterruptedException {
         String ready = "gpu-host: listening on " + socket + "\n";
         for (int i = 0; i < 150; i++) {
-            // Its line first, then whether it runs: a host that ends after the line is no.
             boolean said = says(log, from, ready);
             if (!p.isAlive()) return false;
             if (said) return true;
@@ -322,19 +647,20 @@ final class Gpu {
         return w > 0 && h > 0 ? new int[]{w, h} : null;
     }
 
-    /** The probe's own log, kept short enough to read and paste from the setup screen. */
+    /** The probe's own log, kept short enough to read and paste from setup or settings. */
     static String probeDetail(Context c, Probe outcome) {
         StringBuilder detail = new StringBuilder();
-        // NO_HOST did not run the host or replace a log left by an earlier probe.
         if (outcome != Probe.NO_HOST) {
             File log = new File(Kernel.home(c), "gpu-probe.log");
             try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
                 byte[] b = new byte[(int) Math.min(r.length(), 65536)];
                 r.readFully(b);
-                for (String line : new String(b, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                for (String line : new String(b, StandardCharsets.UTF_8).split("\n")) {
                     line = line.trim();
                     if (!line.contains("the device is below the runtime floor: it lacks")
                             && !line.contains("the device is below the runtime's floor: it lacks")
+                            && !line.startsWith("reims-vgpu: Vulkan device:")
+                            && !line.startsWith("libidroid_vulkan:")
                             && !line.startsWith("gpu-host:")) continue;
                     int limit = Math.min(1024, 4096 - detail.length() - (detail.length() > 0 ? 1 : 0));
                     if (limit < 2) break;
@@ -354,13 +680,8 @@ final class Gpu {
     private static List<String> options(Context c, File home) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
-        // cameracaptured is off the GPU only with no ISP provider: with one, its Metal
-        // device is what preview draws through, and excluding it crash-loops the daemon
-        // ('Output can't be nil'). The retry cost of its refused pipelines (hundreds of
-        // creations a second, each a full translation in the host) is handled host-side,
-        // where gpu-host caches refused pipeline creates instead of re-translating them.
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile() || LauncherMode.isEnabled(c))
+        if (!cameraProvider.isFile() || LauncherMode.isEnabled(c) || !isGuestCameraEnabled(c))
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         if (Device.current(c) != Device.MAC) {
             Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
@@ -370,15 +691,6 @@ final class Gpu {
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
-        // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
-        // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
-        // Sampled at boot, this fixes the guest's beat for the session: kernel/main.cpp
-        // takes it from --refresh into the guest's environment once, and nothing can
-        // change it short of a reboot. The boot rate ignores battery saver: capping it
-        // at 60 Hz under saver would latch the guest there for the whole session.
-        // PanelView caps only its own window and layer requests at 60 Hz while saver
-        // is on, and lets them back to the guest's rate when saver goes off. While
-        // saver is on the guest may pace above the 60 Hz panel until saver turns off.
         float allowed = allowedRate(c, false);
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
@@ -398,8 +710,6 @@ final class Gpu {
         float peak = Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
         if (saver) peak = Math.min(peak == 0 ? 60 : peak, 60);
         float active = d.getMode().getRefreshRate();
-        // No known cap (no setting): keep the fastest mode at this resolution, as
-        // before. With a cap but no mode fitting under it, clamp to the cap.
         for (Display.Mode m : d.getSupportedModes())
             if (m.getPhysicalWidth() == d.getMode().getPhysicalWidth()
                     && m.getPhysicalHeight() == d.getMode().getPhysicalHeight()
@@ -422,8 +732,7 @@ final class Gpu {
                 f.getParentFile().mkdirs();
                 try (InputStream in = apk.getInputStream(e)) {
                     byte[] bytes = readAll(in);
-                    if (f.exists() && f.length() == bytes.length && java.util.Arrays.equals(bytes, readAll(f))) continue;
-                    // A new file, not the old one written over: a process that has it mapped keeps its own.
+                    if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) continue;
                     File fresh = new File(f.getPath() + ".new");
                     try (OutputStream out = new FileOutputStream(fresh)) {
                         out.write(bytes);
@@ -435,28 +744,43 @@ final class Gpu {
         return any;
     }
 
+    private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream all = new ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int total = 0;
+        for (int n; (n = in.read(buf)) > 0; ) {
+            total += n;
+            if (total > maxBytes) throw new IOException("File exceeds " + (maxBytes >> 20) + " MiB limit");
+            all.write(buf, 0, n);
+        }
+        return all.toByteArray();
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
-        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+        ByteArrayOutputStream all = new ByteArrayOutputStream();
         byte[] buf = new byte[65536];
         for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
         return all.toByteArray();
     }
 
     private static byte[] readAll(File f) throws IOException {
-        try (InputStream in = new java.io.FileInputStream(f)) {
+        try (InputStream in = new FileInputStream(f)) {
             return readAll(in);
         }
     }
 
-    /** Whether `log`, from byte `from` on (its first 64 KiB of that), says `what`. */
-    private static boolean says(File log, long from, String what) {
+    private static String readSlice(File log, long from, int maxBytes) {
         try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
             r.seek(Math.min(from, r.length()));
-            byte[] b = new byte[(int) Math.min(r.length() - r.getFilePointer(), 65536)];
+            byte[] b = new byte[(int) Math.min(r.length() - r.getFilePointer(), maxBytes)];
             r.readFully(b);
-            return new String(b, java.nio.charset.StandardCharsets.ISO_8859_1).contains(what);
+            return new String(b, StandardCharsets.ISO_8859_1);
         } catch (IOException e) {
-            return false;
+            return "";
         }
+    }
+
+    private static boolean says(File log, long from, String what) {
+        return readSlice(log, from, 65536).contains(what);
     }
 }

@@ -17,6 +17,12 @@ import (
 // launchd.plist.orig on the next `fwprep data`.
 const launchdPruneVersion = "p1-2-v12\n"
 const launchdLauncherPruneVersion = "p1-2-v12-launcher\n"
+const launchdNoCameraPruneVersion = "p1-2-v12-nocamera\n"
+
+// Daemons disabled when the user turns off the guest camera (`fwprep job -no-camera`).
+var cameraDisabledLabels = []string{
+	"com.apple.cameracaptured",
+}
 
 // Additional daemons disabled in lean SpringBoard Launcher mode (`fwprep job -launcher`).
 // Keeps SpringBoard, backboardd, WidgetKit (chronod), Control widgets (siriactionsd, linkd),
@@ -391,18 +397,21 @@ var launchdCoreKeepLabels = map[string]bool{
 // removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
 // on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
 // keeping their MachServices intact so they still launch on demand.
-func launchdStamp(watch, launcher bool) string {
+func launchdStamp(watch, launcher, noCamera bool) string {
 	if !watch && launcher {
 		return launchdLauncherPruneVersion
+	}
+	if !watch && noCamera {
+		return launchdNoCameraPruneVersion
 	}
 	return launchdPruneVersion
 }
 
 func pruneLaunchdCache(root string) error {
-	return pruneLaunchdCacheFor(root, false)
+	return pruneLaunchdCacheFor(root, false, false)
 }
 
-func pruneLaunchdCacheFor(root string, launcher bool) error {
+func pruneLaunchdCacheFor(root string, launcher, noCamera bool) error {
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
@@ -412,7 +421,7 @@ func pruneLaunchdCacheFor(root string, launcher bool) error {
 		return nil
 	}
 	watch := isWatch(root)
-	wantStamp := launchdStamp(watch, launcher)
+	wantStamp := launchdStamp(watch, launcher, noCamera)
 	if _, err := os.Stat(origPath); err == nil {
 		if b, err := os.ReadFile(stampPath); err == nil && string(b) == wantStamp {
 			return nil
@@ -443,7 +452,7 @@ func pruneLaunchdCacheFor(root string, launcher bool) error {
 		return fmt.Errorf("unmarshal launchd.plist: %w", err)
 	}
 
-	pruneLaunchdDocWith(doc, watch, launcher)
+	pruneLaunchdDocWith(doc, watch, launcher, noCamera)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system.)
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
@@ -517,24 +526,32 @@ func disabledLabels(watch bool) []string {
 	return append(out, watchDisabledLabels...)
 }
 
-func disabledLabelsFor(watch, launcher bool) []string {
+func disabledLabelsFor(watch, launcher, noCamera bool) []string {
 	base := disabledLabels(watch)
-	if watch || !launcher {
+	if watch {
 		return base
 	}
-	out := make([]string, 0, len(base)+len(launcherDisabledLabels))
-	out = append(out, base...)
-	return append(out, launcherDisabledLabels...)
+	if launcher {
+		out := make([]string, 0, len(base)+len(launcherDisabledLabels))
+		out = append(out, base...)
+		return append(out, launcherDisabledLabels...)
+	}
+	if noCamera {
+		out := make([]string, 0, len(base)+len(cameraDisabledLabels))
+		out = append(out, base...)
+		return append(out, cameraDisabledLabels...)
+	}
+	return base
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocWith(doc, false, false) }
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocWith(doc, false, false, false) }
 
-func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocWith(doc, watch, false) }
+func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocWith(doc, watch, false, false) }
 
-func pruneLaunchdDocWith(doc map[string]any, watch, launcher bool) {
+func pruneLaunchdDocWith(doc map[string]any, watch, launcher, noCamera bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
-		for _, l := range disabledLabelsFor(watch, launcher) {
+		for _, l := range disabledLabelsFor(watch, launcher, noCamera) {
 			disabled[l] = true
 		}
 		for key, rawJob := range lds {
@@ -653,6 +670,7 @@ func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
 	launcher := fl.Bool("launcher", false, "lean SpringBoard launcher mode")
+	noCamera := fl.Bool("no-camera", false, "disable cameracaptured daemon")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -669,10 +687,10 @@ func jobCmd(args []string) error {
 	// install. The disabled overrides first, then the cache, which is made again from .orig
 	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
 	// where the stamp is this version): a step that fails leaves the next run to finish it.
-	if err := disableDaemonsFor(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), *launcher); err != nil {
+	if err := disableDaemonsFor(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), *launcher, *noCamera); err != nil {
 		return err
 	}
-	if err := pruneLaunchdCacheFor(*root, *launcher); err != nil {
+	if err := pruneLaunchdCacheFor(*root, *launcher, *noCamera); err != nil {
 		return err
 	}
 	if err := refreshWatchCachePatches(*root); err != nil {

@@ -49,7 +49,25 @@ final class GuestFiles {
         shallowFramebuffer(root);
         timeZone(root);
         registry(c, root);
-        if (!LauncherMode.isEnabled(c)) camera(c, root);
+        if (!LauncherMode.isEnabled(c) && Gpu.isGuestCameraEnabled(c)) camera(c, root);
+        else removeCamera(root);
+    }
+
+    private static void removeCamera(File root) {
+        File isp = new File(root, "System/Library/MediaCapture/ISP.mediacapture");
+        if (isp.isFile()) isp.delete();
+        File profile = new File(root, "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist");
+        File orig = new File(profile.getPath() + ".idroid-original");
+        if (orig.isFile()) {
+            try {
+                byte[] bytes = readAll(orig);
+                File fresh = new File(profile.getPath() + ".new");
+                try (OutputStream out = new FileOutputStream(fresh)) { out.write(bytes); }
+                if (!fresh.renameTo(profile)) fresh.delete();
+            } catch (IOException e) {
+                Log.w(TAG, "cannot restore camera profile", e);
+            }
+        }
     }
 
     private static void camera(Context c, File root) {
@@ -188,6 +206,7 @@ final class GuestFiles {
             java.util.List<String> cmd = new java.util.ArrayList<>(
                     Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
             if (LauncherMode.isEnabled(c)) cmd.add("-launcher");
+            else if (!Gpu.isGuestCameraEnabled(c)) cmd.add("-no-camera");
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))

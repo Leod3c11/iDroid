@@ -973,3 +973,83 @@ func TestLauncherModeToggleRoundTrip(t *testing.T) {
 	}
 }
 
+func TestNoCameraToggleRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
+	for _, d := range []string{xpc, db} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const camKey = "/System/Library/LaunchDaemons/com.apple.cameracaptured.plist"
+	const replayKey = "/System/Library/LaunchDaemons/com.apple.replayd.plist"
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache, map[string]any{
+		"LaunchDaemons": map[string]any{
+			camKey: map[string]any{
+				"Label":        "com.apple.cameracaptured",
+				"MachServices": map[string]any{"com.apple.cameracaptured": true},
+			},
+			replayKey: map[string]any{
+				"Label":        "com.apple.replayd",
+				"MachServices": map[string]any{"com.apple.replayd": true},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	readState := func() (map[string]any, map[string]any, string) {
+		var doc, disabled map[string]any
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		rawD, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(rawD, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		stamp, _ := os.ReadFile(filepath.Join(xpc, ".launchd.pruned"))
+		return doc["LaunchDaemons"].(map[string]any), disabled, string(stamp)
+	}
+
+	if err := jobCmd([]string{"-root", root, "-no-camera"}); err != nil {
+		t.Fatalf("jobCmd -no-camera: %v", err)
+	}
+	jobs, disabled, stamp := readState()
+	if jobs[camKey] != nil {
+		t.Errorf("cameracaptured not pruned with -no-camera: %#v", jobs[camKey])
+	}
+	if jobs[replayKey] == nil {
+		t.Error("replayd unexpectedly pruned with -no-camera alone")
+	}
+	if disabled["com.apple.cameracaptured"] != true {
+		t.Error("cameracaptured not disabled in disabled.plist")
+	}
+	if stamp != launchdNoCameraPruneVersion {
+		t.Errorf("stamp = %q, want %q", stamp, launchdNoCameraPruneVersion)
+	}
+
+	if err := jobCmd([]string{"-root", root}); err != nil {
+		t.Fatalf("jobCmd normal: %v", err)
+	}
+	jobs, disabled, stamp = readState()
+	if jobs[camKey] == nil {
+		t.Error("cameracaptured not restored after removing -no-camera")
+	}
+	if _, off := disabled["com.apple.cameracaptured"]; off {
+		t.Error("cameracaptured still disabled in disabled.plist")
+	}
+	if stamp != launchdPruneVersion {
+		t.Errorf("stamp = %q, want %q", stamp, launchdPruneVersion)
+	}
+}
+
+

@@ -39,8 +39,9 @@ public final class SettingsActivity extends Activity {
     private TextView back, title;
     private LinearLayout body;
     private ScrollView scroll;
-    private TextView updateDetail, logsDetail;
+    private TextView updateDetail, logsDetail, gpuTestDetail;
     private final BootDiagnostics diagnostics = new BootDiagnostics();
+    private static final int PICK_DRIVER = 0x564B;
 
     @Override protected void onStart() {
         super.onStart();
@@ -66,11 +67,15 @@ public final class SettingsActivity extends Activity {
         diagnostics.pause();
         super.onStop();
     }
-    private boolean checking, collecting;
+    private boolean checking, collecting, probingGpu;
 
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_DRIVER) {
+            if (result == RESULT_OK && data != null && data.getData() != null) importDriver(data.getData());
+            return;
+        }
         InstallActivity.picked(this, request, result, data);
     }
 
@@ -160,7 +165,7 @@ public final class SettingsActivity extends Activity {
 
     private void render() {
         body.removeAllViews();
-        updateDetail = logsDetail = null;
+        updateDetail = logsDetail = gpuTestDetail = null;
         switch (page) {
             case MAIN: main(); break;
             case ABOUT: about(); break;
@@ -231,12 +236,57 @@ public final class SettingsActivity extends Activity {
         bar.leftMargin = bar.rightMargin = dp(16);
         bar.bottomMargin = dp(12);
         g.addView(brightness, bar);
-        if (Gpu.carriesTurnip(this)) {
-            Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
-            LinearLayout gpu = group(null);
-            row(gpu, getString(R.string.settings_turnip_mode),
-                    getString(R.string.settings_turnip_detail, getString(mode.label)), v -> chooseTurnipMode(mode));
-            ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
+        if (Gpu.hasHost(this)) {
+            LinearLayout gpu = group(getString(R.string.settings_gpu_section));
+            Gpu.DriverPreference driverPref = Gpu.DriverPreference.current(this);
+            String driverLabel = driverPref == Gpu.DriverPreference.CUSTOM && Gpu.customDriverName(this) != null
+                    ? Gpu.customDriverName(this) : getString(driverPref.label);
+            String last = Gpu.lastActiveDriver(this);
+            String driverDetail = last != null
+                    ? getString(R.string.settings_gpu_driver_active, driverLabel, last) : driverLabel;
+            if (Gpu.carriesShim(this)) {
+                row(gpu, getString(R.string.settings_gpu_driver), driverDetail, v -> chooseGpuDriver(driverPref));
+            }
+            boolean showPanvk = Gpu.carriesPanvk(this) && (driverPref == Gpu.DriverPreference.PANVK
+                    || (driverPref == Gpu.DriverPreference.AUTO && Gpu.isMaliDevice()));
+            if (showPanvk) {
+                Gpu.PanvkMode pMode = Gpu.PanvkMode.current(this);
+                row(gpu, getString(R.string.settings_panvk_mode), getString(pMode.label),
+                        v -> choosePanvkMode(pMode));
+            }
+            boolean showTurnip = Gpu.carriesTurnip(this) && (driverPref == Gpu.DriverPreference.TURNIP
+                    || (driverPref == Gpu.DriverPreference.AUTO && !Gpu.isMaliDevice()));
+            if (showTurnip) {
+                Gpu.TurnipMode tMode = Gpu.TurnipMode.current(this);
+                row(gpu, getString(R.string.settings_turnip_mode),
+                        getString(R.string.settings_turnip_detail, getString(tMode.label)),
+                        v -> chooseTurnipMode(tMode));
+            }
+            if (Gpu.carriesShim(this)) {
+                String imported = Gpu.customDriverName(this);
+                row(gpu, getString(R.string.settings_gpu_import),
+                        imported != null ? getString(R.string.settings_gpu_import_current, imported)
+                                : getString(R.string.settings_gpu_import_detail),
+                        v -> pickCustomDriver());
+                if (imported != null) {
+                    row(gpu, getString(R.string.settings_gpu_clear_custom),
+                            getString(R.string.settings_gpu_clear_custom_detail, imported),
+                            v -> { Gpu.clearCustomDriver(this); render(); });
+                }
+            }
+            gpuTestDetail = row(gpu, getString(R.string.settings_gpu_test),
+                    getString(probingGpu ? R.string.settings_gpu_testing : R.string.settings_gpu_test_detail),
+                    v -> testGpuDriver());
+            if (current.ios() && !LauncherMode.isEnabled(this)) {
+                boolean camOn = Gpu.isGuestCameraEnabled(this);
+                ui.switchRow(gpu, getString(R.string.settings_guest_camera),
+                        getString(camOn ? R.string.settings_guest_camera_on : R.string.settings_guest_camera_off),
+                        camOn, (button, checked) -> {
+                            Gpu.setGuestCameraEnabled(this, checked);
+                            button.post(this::render);
+                        });
+            }
+            ui.footer(gpu, Device.current(this).words(getString(R.string.settings_gpu_footer)));
         }
         if (Device.current(this) == Device.PHONE) {
             LinearLayout launcher = group(getString(R.string.launcher_section));
@@ -280,6 +330,38 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
     }
 
+    private void chooseGpuDriver(Gpu.DriverPreference current) {
+        java.util.List<Gpu.DriverPreference> options = new java.util.ArrayList<>();
+        options.add(Gpu.DriverPreference.AUTO);
+        if (Gpu.carriesPanvk(this)) options.add(Gpu.DriverPreference.PANVK);
+        options.add(Gpu.DriverPreference.SYSTEM);
+        if (Gpu.carriesTurnip(this)) options.add(Gpu.DriverPreference.TURNIP);
+        if (Gpu.hasCustomDriver(this)) options.add(Gpu.DriverPreference.CUSTOM);
+        String[] labels = new String[options.size()];
+        int checked = 0;
+        for (int i = 0; i < options.size(); i++) {
+            Gpu.DriverPreference p = options.get(i);
+            if (p == current) checked = i;
+            labels[i] = p == Gpu.DriverPreference.CUSTOM && Gpu.customDriverName(this) != null
+                    ? getString(p.label) + " (" + Gpu.customDriverName(this) + ")"
+                    : getString(p.label);
+        }
+        ui.choose(getString(R.string.settings_gpu_driver), labels, checked, which -> {
+            options.get(which).save(this);
+            render();
+        });
+    }
+
+    private void choosePanvkMode(Gpu.PanvkMode current) {
+        Gpu.PanvkMode[] modes = Gpu.PanvkMode.values();
+        String[] labels = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
+        ui.choose(getString(R.string.settings_panvk_mode), labels, current.ordinal(), which -> {
+            modes[which].save(this);
+            render();
+        });
+    }
+
     private void chooseTurnipMode(Gpu.TurnipMode current) {
         Gpu.TurnipMode[] modes = Gpu.TurnipMode.values();
         String[] labels = new String[modes.length];
@@ -288,6 +370,73 @@ public final class SettingsActivity extends Activity {
             modes[which].save(this);
             render();
         });
+    }
+
+    private void pickCustomDriver() {
+        android.content.Intent pick = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                .setType("*/*");
+        try {
+            startActivityForResult(pick, PICK_DRIVER);
+        } catch (android.content.ActivityNotFoundException e) {
+            android.widget.Toast.makeText(this, R.string.ipa_no_picker, android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void importDriver(android.net.Uri uri) {
+        android.widget.Toast.makeText(this, R.string.settings_gpu_importing, android.widget.Toast.LENGTH_SHORT).show();
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            String label = null;
+            String err = null;
+            try {
+                label = Gpu.importCustomDriver(app, uri);
+            } catch (IOException | RuntimeException e) {
+                err = e.getMessage() != null ? e.getMessage() : e.toString();
+            }
+            final String okLabel = label;
+            final String failErr = err;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (okLabel != null) {
+                    android.widget.Toast.makeText(this, getString(R.string.settings_gpu_import_ok, okLabel),
+                            android.widget.Toast.LENGTH_LONG).show();
+                    render();
+                } else {
+                    android.widget.Toast.makeText(this, getString(R.string.settings_gpu_import_failed, failErr),
+                            android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "import-gpu-driver").start();
+    }
+
+    private void testGpuDriver() {
+        if (probingGpu) return;
+        probingGpu = true;
+        if (gpuTestDetail != null) {
+            gpuTestDetail.setText(R.string.settings_gpu_testing);
+            gpuTestDetail.setTextColor(GREY);
+        }
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            Gpu.Probe outcome = Gpu.probe(app);
+            String detail = Gpu.probeDetail(app, outcome);
+            runOnUiThread(() -> {
+                probingGpu = false;
+                if (isFinishing() || isDestroyed()) return;
+                render();
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle(R.string.settings_gpu_test_title)
+                        .setMessage(detail)
+                        .setNeutralButton(R.string.gpu_copy, (d, w) -> {
+                            android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                            if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("gpu-probe", detail));
+                            android.widget.Toast.makeText(this, R.string.phantom_copied, android.widget.Toast.LENGTH_SHORT).show();
+                        })
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show();
+            });
+        }, "gpu-probe-settings").start();
     }
 
     /**
@@ -374,6 +523,8 @@ public final class SettingsActivity extends Activity {
                 v -> UpdateCheck.open(this, "https://github.com/steelbrain/reims-vgpu"));
         row(g, "metal2vulkan", "GPL-2.0-or-later OR LGPL-3.0-or-later",
                 v -> UpdateCheck.open(this, "https://github.com/steelbrain/metal2vulkan"));
+        row(g, "Mesa PanVK (panvk-kbase-android)", "MIT, Mesa, GPL-2.0 WITH Linux-syscall-note",
+                v -> UpdateCheck.open(this, "https://github.com/zenithblue-oss/panvk-kbase-android"));
         row(g, "go-apfs", "Apache-2.0", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-apfs"));
         row(g, "lzfse-cgo (LZFSE)", "MIT, BSD-3-Clause", v -> UpdateCheck.open(this, "https://github.com/blacktop/lzfse-cgo"));
         row(g, "go-plist", "BSD", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-plist"));
@@ -499,6 +650,12 @@ public final class SettingsActivity extends Activity {
                 .append(cpu.emulated == null ? "" : ", in software: " + cpu.emulated).append('\n');
         s.append("- Setup: ").append(Setup.needed(c) ? "not done" : "done")
                 .append(", firmware ").append(Kernel.hasFirmware(c) ? "installed" : "not installed").append('\n');
+        String lastGpu = Gpu.lastActiveDriver(c);
+        s.append("- GPU: pref=").append(Gpu.DriverPreference.current(c).name())
+                .append(", panvk_mode=").append(Gpu.PanvkMode.current(c).name())
+                .append(", last=").append(lastGpu != null ? lastGpu : "none")
+                .append(", mali=").append(Gpu.isMaliDevice())
+                .append(", camera=").append(Gpu.isGuestCameraEnabled(c) ? "on" : "off").append('\n');
         return s.toString();
     }
 
