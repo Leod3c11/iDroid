@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leod3c11 <133391551+Leod3c11@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 03:37:03 +0000
+Subject: [PATCH] Lower BGR10_XR dual-source blends in the shader without
+ dualSrcBlend
+
+ARM Mali-G720, Mali-G615, and Immortalis-G925 drivers do not report
+VkPhysicalDeviceFeatures.dualSrcBlend while supporting ordered in-place
+color reads via VK_EXT_rasterization_order_attachment_access. Previously,
+extended_blend::covered() treated BGR10_XR blends whose destination RGB
+factor reads SourceColor or OneMinusSourceColor as covered regardless of
+dualSrcBlend, skipping shader_blend_supported() and failing at link time
+with DualSourceBlending (crashing backboardd on fixed_frag_lph_cph,
+tiann/iDroid#472).
+
+Make fixed-function coverage device-aware (covered_on /
+shader_blend_supported_on) so BGR10_XR blends that would otherwise
+synthesize a dual-source second output fall back to ordered in-place
+shader blending when dualSrcBlend is unavailable, while preserving the
+DualSourceBlending refusal on devices or bare passes without ordered
+input attachments (which RenderCompiled::of treats as in-place-only).
+SEMANTICS_VERSION 2435.
+
+Upstream-Status: Pending
+Signed-off-by: Leod3c11 <133391551+Leod3c11@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/render.rs     |   7 ++
+ crates/metal2vulkan/src/cache/mod.rs          |   2 +-
+ .../lower/stage_io/extended_unorm_color.rs    |  34 ++++--
+ .../src/pipeline/extended_blend.rs            |  30 ++++-
+ .../src/pipeline/link/graphics.rs             |   4 +-
+ .../tests/engine_extended_range/targets.rs    | 115 ++++++++++++++++++
+ 6 files changed, 176 insertions(+), 16 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index b082a777beefc01af2771dda6e4cab9af9b69ce5..63038ef98fc5f75bdb567eb6feb25cc5fb6a482f 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -2137,6 +2137,13 @@ fn is_in_place_only_refusal(error: &Error) -> bool {
+                     metal2vulkan::error::FormatCause::TwoPlaneBlend
+                 ))
+             ))
++        || (u.feature == metal2vulkan::error::Feature::DualSourceBlending
++            && u.needs
++                == metal2vulkan::error::Needs::AnyOf(vec![vec![
++                    metal2vulkan::error::Capability::Feature(
++                        metal2vulkan::device::VkFeature::DualSrcBlend,
++                    ),
++                ]]))
+ }
+ 
+ impl RenderCompiled {
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 1a23aa574e95a79211f89a3082241d62ff064ae8..9a7914d7a72cb535c1def0239ad380a1b80d175c 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2434;
++pub const SEMANTICS_VERSION: u32 = 2435;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index b6ed3e4ef276bb09a6a985dcc2e00f5c72fb8bef..dded95efa979f6b5323e9138a3157cec7028a335 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -34,7 +34,7 @@
+ //! maximum, `Fs` and `Fd` Metal's factors' values from the clamped output; `BGR10_XR`'s alpha is 1.
+ 
+ use crate::device::requirements::VkFeature;
+-use crate::error::{Error, Feature, FormatCause, Unsupported};
++use crate::error::{Capability, Error, Feature, FormatCause, Unsupported};
+ use crate::lower::arith::extended_range::{per_lane_f, write_codes};
+ use crate::lower::arith::narrow;
+ use crate::lower::arith::{FloatFmt, Form, Held};
+@@ -45,8 +45,8 @@ use crate::metal::format::{extended_unorm_field, ExtendedRange};
+ use crate::metal::{BlendFactor, BlendOperation, PixelFormat};
+ use crate::pipeline::artifact::PrecisionNote;
+ use crate::pipeline::extended_blend::{
+-    covered, fixed_plane_multiply, notes, plane_multiply, shader_blend_needs_dst_alpha,
+-    shader_blend_supported,
++    covered, covered_on, fixed_plane_multiply, notes, plane_multiply, shader_blend_needs_dst_alpha,
++    shader_blend_supported_on,
+ };
+ use crate::pipeline::facts::RuntimeFact;
+ use crate::pipeline::lower_inputs::{ExtendedUnormBlend, ExtendedUnormColor};
+@@ -59,8 +59,8 @@ use crate::spirv::ir::{BinOp, ConvOp, GlslOp, Type};
+ 
+ /// Plan for a color attachment (`RGB10A8_2P_XR10` or `BGR10_XR`) whose RGB blend is computed in
+ /// the fragment shader over an ordered in-place input attachment read because fixed-function
+-/// Vulkan blending does not cover it (`pipeline::extended_blend::shader_blend_supported`) and the
+-/// active render path guarantees primitive-order reads via
++/// Vulkan blending does not cover it (`pipeline::extended_blend::shader_blend_supported_on`) and
++/// the active render path guarantees primitive-order reads via
+ /// `VK_EXT_rasterization_order_attachment_access`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct ShaderBlend {
+@@ -100,9 +100,11 @@ pub(super) fn plan(
+         return Err(Unsupported::not_implemented(Feature::Format).into());
+     }
+     if let Some(b) = e.blend {
+-        if covered(e.pixel_format, &b) || fixed_plane_multiply(e.pixel_format, &b, cx.profile) {
++        if covered_on(e.pixel_format, &b, e.first_alpha, cx.profile)
++            || fixed_plane_multiply(e.pixel_format, &b, cx.profile)
++        {
+             cx.precision.extend(notes(e.pixel_format, &b));
+-        } else if shader_blend_supported(e.pixel_format, &b) {
++        } else if shader_blend_supported_on(e.pixel_format, &b, e.first_alpha, cx.profile) {
+             plan_shader_blend(cx, color, e, &b)?;
+         } else {
+             return Err(refused_blend(e));
+@@ -126,6 +128,18 @@ fn refused_blend(e: ExtendedUnormColor) -> Error {
+     .into()
+ }
+ 
++fn refused_shader_blend(e: ExtendedUnormColor, b: &ExtendedUnormBlend) -> Error {
++    if covered(e.pixel_format, b) {
++        Unsupported::needs(
++            Feature::DualSourceBlending,
++            Capability::Feature(VkFeature::DualSrcBlend),
++        )
++        .into()
++    } else {
++        refused_blend(e)
++    }
++}
++
+ /// Plan a shader-emulated RGB blend for color attachment `color` (`RGB10A8_2P_XR10` or
+ /// `BGR10_XR`) strictly over the ordered in-place input-attachment path
+ /// (`VK_EXT_rasterization_order_attachment_access` + `LoweringInputs::input_attachments`).
+@@ -147,12 +161,12 @@ fn plan_shader_blend(
+     }
+     let ordered = VkFeature::RasterizationOrderColorAttachmentAccess;
+     if !cx.profile.fields().enabled.features.contains(&ordered) {
+-        return Err(refused_blend(e));
++        return Err(refused_shader_blend(e, b));
+     }
+     if cx.inputs.arrayed_fetches.contains(&color)
+         || cx.inputs.input_attachments.get(&color) != Some(&SampledType::Float)
+     {
+-        return Err(refused_blend(e));
++        return Err(refused_shader_blend(e, b));
+     }
+     let needs_alpha = e.plane.is_some() && shader_blend_needs_dst_alpha(b);
+     let plane_input = if needs_alpha {
+@@ -160,7 +174,7 @@ fn plan_shader_blend(
+             .plane
+             .filter(|slot| cx.inputs.input_attachments.get(slot) == Some(&SampledType::Float))
+         else {
+-            return Err(refused_blend(e));
++            return Err(refused_shader_blend(e, b));
+         };
+         Some(slot)
+     } else {
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+index 3b13c0a4ddb0fc9e03ad18aeef47e8cd69a5fb8f..7a7fa9f5899ad5eebaad6ca12e79aa96ede3074c 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+@@ -309,6 +309,22 @@ pub(crate) fn covered(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
+     reads(pf, b, false).is_some()
+ }
+ 
++/// Whether fixed-function Vulkan blending covers an attachment of `pf` under Metal's blend `b`
++/// on profile `p` (with `first_alpha` where `BGR10_XR` carries clamped source alpha in output 0's
++/// alpha lane): [`reads`] covers it and, where that synthesizes a dual-source second output
++/// (`SRC1`), the device enables `dualSrcBlend`.
++pub(crate) fn covered_on(
++    pf: PixelFormat,
++    b: &ExtendedUnormBlend,
++    first_alpha: bool,
++    p: &DeviceProfile,
++) -> bool {
++    let Some((r, _)) = reads(pf, b, first_alpha) else {
++        return false;
++    };
++    !r.iter().any(|x| matches!(x, Read::Synthesized(..))) || p.fields().fragment.dual_src_blend
++}
++
+ /// Two-plane RGB multiply. The separate alpha plane keeps Metal's alpha equation.
+ pub(crate) fn plane_multiply(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
+     pf == PixelFormat::RGB10A82PXR10
+@@ -358,13 +374,19 @@ fn shader_blend_factor(f: BlendFactor) -> bool {
+ /// Whether an attachment of `pf` (`RGB10A8_2P_XR10` or `BGR10_XR`, whose image holds identity
+ /// RGB channels in `A2R10G10B10_UNORM_PACK32` and is readable in place through an ordered input
+ /// attachment) can lower Metal's RGB blend `b` in the fragment shader when fixed-function Vulkan
+-/// blending does not cover it (`!covered(pf, b)`). `RGB10A8_2P_XR10`'s alpha plane still blends
+-/// natively through [`plane_blend`].
+-pub(crate) fn shader_blend_supported(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
++/// blending does not cover it on profile `p` (`!covered_on(pf, b, first_alpha, p)` — either
++/// uncovered in general or requiring `dualSrcBlend` on a device without it). `RGB10A8_2P_XR10`'s
++/// alpha plane still blends natively through [`plane_blend`].
++pub(crate) fn shader_blend_supported_on(
++    pf: PixelFormat,
++    b: &ExtendedUnormBlend,
++    first_alpha: bool,
++    p: &DeviceProfile,
++) -> bool {
+     if !matches!(pf, PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR) {
+         return false;
+     }
+-    if covered(pf, b) {
++    if covered_on(pf, b, first_alpha, p) {
+         return false;
+     }
+     if b.rgb_operation == BlendOperation::Unspecialized {
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index 5df1940ceb3acff4770e5b7db92f45591c67d905..a68a3a57d13991ea522ccbe263190e59540c4845 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -420,9 +420,11 @@ pub fn graphics_state(
+                             && color_writes::extended_unorm_blended(a)
+                             && fs.is_some_and(|f| {
+                                 let b = crate::pipeline::lower_inputs::ExtendedUnormBlend::of(a);
+-                                if !crate::pipeline::extended_blend::shader_blend_supported(
++                                if !crate::pipeline::extended_blend::shader_blend_supported_on(
+                                     a.pixel_format,
+                                     &b,
++                                    first_alpha,
++                                    p,
+                                 ) || !p.fields().enabled.features.contains(
+                                     &crate::device::requirements::VkFeature::RasterizationOrderColorAttachmentAccess,
+                                 ) {
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index 4c3d760566589816ec460ac0d5d5ab83e2d2fac9..160d2eb0aa0c7f385129380ac4f2efdf8059e055 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -1293,3 +1293,118 @@ fn ordered_r32_add_reads_the_input_only_without_native_blend() {
+         check_words_valid(&words, &f.requirements, p).unwrap();
+     }
+ }
++
++/// A Mali-G720 / Mali-G615 / Immortalis-G925-shaped device lacks `dualSrcBlend` while enabling
++/// `VK_EXT_rasterization_order_attachment_access`. `BGR10_XR` blends whose destination RGB factor
++/// reads the source color (`SourceColor` / `OneMinusSourceColor`, which otherwise require
++/// `SRC1_COLOR` via `dualSrcBlend`) lower in the fragment shader over set 3's ordered input
++/// attachment instead of refusing `backboardd`'s pipeline (#472). Source-alpha destination
++/// factors still use the zero-cost `first_alpha` fixed-function path, and devices without
++/// rasterization-order attachment access still report `DualSourceBlending (DualSrcBlend)`.
++#[test]
++fn bgr10_dual_source_blends_lower_in_shader_without_dual_src_blend() {
++    use crate::device::{Device, VkExtension, VkFeature};
++    use crate::error::{Capability, Feature, Needs};
++    use crate::metal::{BlendFactor as F, BlendOperation as O};
++    let Some(bc) = fixture() else { return };
++
++    let mut desc = crate::pipeline::testing::description("lavapipe").unwrap();
++    desc.features.remove(&VkFeature::DualSrcBlend);
++    desc.limits.max_fragment_dual_src_attachments = 0;
++    desc.features
++        .remove(&VkFeature::AttachmentFeedbackLoopLayout);
++    desc.extensions
++        .insert(VkExtension::ExtRasterizationOrderAttachmentAccess);
++    desc.features
++        .insert(VkFeature::RasterizationOrderColorAttachmentAccess);
++    let ordered_dev = Device::from_queries(desc.clone()).unwrap();
++    let ordered = ordered_dev.profile();
++
++    desc.features
++        .remove(&VkFeature::RasterizationOrderColorAttachmentAccess);
++    let unordered_dev = Device::from_queries(desc).unwrap();
++    let unordered = unordered_dev.profile();
++
++    let v_ordered = compile(&bc, "rt6_fill_vertex", ordered).expect("vertex");
++    let is_dual_src_refusal = |e: &Error| {
++        matches!(
++            e,
++            Error::Unsupported(u)
++                if u.feature == Feature::DualSourceBlending
++                    && u.needs == Needs::AnyOf(vec![vec![Capability::Feature(VkFeature::DualSrcBlend)]])
++        )
++    };
++
++    for (name, src, dst) in [
++        ("one-minus-src-color", F::One, F::OneMinusSourceColor),
++        ("src-color", F::One, F::SourceColor),
++    ] {
++        let mut r = RenderLinkInputs::new();
++        let mut c0 = ColorAttachmentDescriptor::new(PixelFormat::BGR10XR);
++        c0.blending_enabled = true;
++        c0.source_rgb_blend_factor = src;
++        c0.destination_rgb_blend_factor = dst;
++        c0.rgb_blend_operation = O::Add;
++        r.color_attachments[0] = Some(c0);
++        r.color_attachments[1] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA16Float));
++        r.color_attachments[2] = Some(ColorAttachmentDescriptor::new(PixelFormat::R32Float));
++
++        // 1. Ordered profile with input_attachments: lowers in shader and validates.
++        let mut inputs = fragment_inputs(&r, ordered);
++        inputs.input_attachments =
++            crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, ordered);
++        let f = compile_with(&bc, "rt6_fill_rgba16float", ordered, &inputs)
++            .unwrap_or_else(|e| panic!("ordered {name}: {e}"));
++        assert_eq!(f.interface.in_place_colors, [0u32], "ordered {name}");
++        assert!(
++            f.interface
++                .descriptors
++                .iter()
++                .any(|d| d.slot.kind == ResourceKind::InputAttachment(0)),
++            "ordered {name}: input attachment 0"
++        );
++        let l = link(&[&v_ordered, &f], &render(&r), ordered)
++            .unwrap_or_else(|e| panic!("ordered {name} link: {e}"));
++        let s0 = l.graphics.as_ref().unwrap().color_attachments[0].unwrap();
++        assert!(s0.blend.is_none(), "ordered {name}: shader-blended");
++        let words = relocate(&f, &l.table).unwrap();
++        check_words_valid(&words, &f.requirements, ordered).unwrap();
++
++        // 2. Bare (no input_attachments) on ordered profile: DualSrcBlend refusal (handled by
++        //    is_in_place_only_refusal in the runtime).
++        let bare_inputs = fragment_inputs(&r, ordered);
++        let e = compile_with(&bc, "rt6_fill_rgba16float", ordered, &bare_inputs)
++            .expect_err("bare must refuse");
++        assert!(is_dual_src_refusal(&e), "bare {name}: {e:?}");
++
++        // 3. Unordered profile even with input_attachments: DualSrcBlend refusal stays.
++        let mut u_inputs = fragment_inputs(&r, unordered);
++        u_inputs.input_attachments =
++            crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, unordered);
++        let e = compile_with(&bc, "rt6_fill_rgba16float", unordered, &u_inputs)
++            .expect_err("unordered must refuse");
++        assert!(is_dual_src_refusal(&e), "unordered {name}: {e:?}");
++    }
++
++    // 4. Source-alpha destination factor still takes the fixed-function first_alpha path.
++    let mut r = RenderLinkInputs::new();
++    let mut c0 = ColorAttachmentDescriptor::new(PixelFormat::BGR10XR);
++    c0.blending_enabled = true;
++    c0.source_rgb_blend_factor = F::One;
++    c0.destination_rgb_blend_factor = F::OneMinusSourceAlpha;
++    c0.rgb_blend_operation = O::Add;
++    r.color_attachments[0] = Some(c0);
++    let mut inputs = fragment_inputs(&r, ordered);
++    inputs.input_attachments =
++        crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, ordered);
++    let f = compile_with(&bc, "rt6_fill_rgba16float", ordered, &inputs).expect("first_alpha");
++    assert!(f.interface.in_place_colors.is_empty(), "fixed-function first_alpha");
++    let l = link(&[&v_ordered, &f], &render(&r), ordered).expect("first_alpha link");
++    assert!(
++        l.graphics.as_ref().unwrap().color_attachments[0]
++            .unwrap()
++            .blend
++            .is_some(),
++        "first_alpha stays fixed-function"
++    );
++}
