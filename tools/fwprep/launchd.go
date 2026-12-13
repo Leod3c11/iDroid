@@ -16,6 +16,18 @@ import (
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
 const launchdPruneVersion = "p1-2-v12\n"
+const launchdLauncherPruneVersion = "p1-2-v12-launcher\n"
+
+// Additional daemons disabled in lean SpringBoard Launcher mode (`fwprep job -launcher`).
+// Keeps SpringBoard, backboardd, WidgetKit (chronod), Control widgets (siriactionsd, linkd),
+// wallpapers (dasd), photos widgets (photoanalysisd), audio/haptics, DNS, and idroid-installd
+// intact, while dropping camera capture (cameracaptured), screen recording (replayd), and
+// AirPrint (printd) so the phone's native Android apps serve those roles with less RAM and GPU load.
+var launcherDisabledLabels = []string{
+	"com.apple.cameracaptured",
+	"com.apple.replayd",
+	"com.apple.printd",
+}
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -379,7 +391,18 @@ var launchdCoreKeepLabels = map[string]bool{
 // removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
 // on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
 // keeping their MachServices intact so they still launch on demand.
+func launchdStamp(watch, launcher bool) string {
+	if !watch && launcher {
+		return launchdLauncherPruneVersion
+	}
+	return launchdPruneVersion
+}
+
 func pruneLaunchdCache(root string) error {
+	return pruneLaunchdCacheFor(root, false)
+}
+
+func pruneLaunchdCacheFor(root string, launcher bool) error {
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
@@ -388,8 +411,10 @@ func pruneLaunchdCache(root string) error {
 	if _, err := os.Stat(cachePath); os.IsNotExist(err) {
 		return nil
 	}
+	watch := isWatch(root)
+	wantStamp := launchdStamp(watch, launcher)
 	if _, err := os.Stat(origPath); err == nil {
-		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion {
+		if b, err := os.ReadFile(stampPath); err == nil && string(b) == wantStamp {
 			return nil
 		}
 	} else if os.IsNotExist(err) {
@@ -418,8 +443,7 @@ func pruneLaunchdCache(root string) error {
 		return fmt.Errorf("unmarshal launchd.plist: %w", err)
 	}
 
-	watch := isWatch(root)
-	pruneLaunchdDocFor(doc, watch)
+	pruneLaunchdDocWith(doc, watch, launcher)
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system.)
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
@@ -433,7 +457,7 @@ func pruneLaunchdCache(root string) error {
 	if err := writeFileAtomic(cachePath, out); err != nil {
 		return fmt.Errorf("write launchd.plist: %w", err)
 	}
-	return writeFileAtomic(stampPath, []byte(launchdPruneVersion))
+	return writeFileAtomic(stampPath, []byte(wantStamp))
 }
 
 // On a watch the system application is Carousel, and the daemons that keep a phone in
@@ -493,12 +517,24 @@ func disabledLabels(watch bool) []string {
 	return append(out, watchDisabledLabels...)
 }
 
-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false) }
+func disabledLabelsFor(watch, launcher bool) []string {
+	base := disabledLabels(watch)
+	if watch || !launcher {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(launcherDisabledLabels))
+	out = append(out, base...)
+	return append(out, launcherDisabledLabels...)
+}
 
-func pruneLaunchdDocFor(doc map[string]any, watch bool) {
+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocWith(doc, false, false) }
+
+func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocWith(doc, watch, false) }
+
+func pruneLaunchdDocWith(doc map[string]any, watch, launcher bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
-		for _, l := range disabledLabels(watch) {
+		for _, l := range disabledLabelsFor(watch, launcher) {
 			disabled[l] = true
 		}
 		for key, rawJob := range lds {
@@ -616,6 +652,7 @@ func ownJobs(root string, lds map[string]any) bool {
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
+	launcher := fl.Bool("launcher", false, "lean SpringBoard launcher mode")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -632,10 +669,10 @@ func jobCmd(args []string) error {
 	// install. The disabled overrides first, then the cache, which is made again from .orig
 	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
 	// where the stamp is this version): a step that fails leaves the next run to finish it.
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
+	if err := disableDaemonsFor(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), *launcher); err != nil {
 		return err
 	}
-	if err := pruneLaunchdCache(*root); err != nil {
+	if err := pruneLaunchdCacheFor(*root, *launcher); err != nil {
 		return err
 	}
 	if err := refreshWatchCachePatches(*root); err != nil {

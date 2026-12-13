@@ -885,3 +885,91 @@ func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 		t.Errorf("second jobCmd rewrote launchd.plist despite current stamp")
 	}
 }
+
+// `fwprep job -launcher` prunes camera/non-launcher daemons while preserving SpringBoard + widgets,
+// and toggling back without `-launcher` restores them cleanly from launchd.plist.orig.
+func TestLauncherModeToggleRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
+	for _, d := range []string{xpc, db} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const camKey = "/System/Library/LaunchDaemons/com.apple.cameracaptured.plist"
+	const chronodKey = "/System/Library/LaunchDaemons/com.apple.chronod.plist"
+	cache := filepath.Join(xpc, "launchd.plist")
+	if err := writePlist(cache, map[string]any{
+		"LaunchDaemons": map[string]any{
+			camKey: map[string]any{
+				"Label":        "com.apple.cameracaptured",
+				"MachServices": map[string]any{"com.apple.cameracaptured": true},
+			},
+			chronodKey: map[string]any{
+				"Label":        "com.apple.chronod",
+				"RunAtLoad":    true,
+				"MachServices": map[string]any{"com.apple.chronoservices": true},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	readState := func() (map[string]any, map[string]any, string) {
+		var doc, disabled map[string]any
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		rawD, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(rawD, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		stamp, _ := os.ReadFile(filepath.Join(xpc, ".launchd.pruned"))
+		return doc["LaunchDaemons"].(map[string]any), disabled, string(stamp)
+	}
+
+	// Enable launcher mode.
+	if err := jobCmd([]string{"-root", root, "-launcher"}); err != nil {
+		t.Fatalf("jobCmd -launcher: %v", err)
+	}
+	jobs, disabled, stamp := readState()
+	if jobs[camKey] != nil {
+		t.Errorf("cameracaptured not pruned in launcher mode: %#v", jobs[camKey])
+	}
+	if jobs[chronodKey] == nil {
+		t.Error("chronod missing in launcher mode")
+	}
+	if jobs[installerJobKey] == nil {
+		t.Error("installer job missing in launcher mode")
+	}
+	if disabled["com.apple.cameracaptured"] != true {
+		t.Error("cameracaptured not disabled in disabled.plist")
+	}
+	if stamp != launchdLauncherPruneVersion {
+		t.Errorf("stamp = %q, want %q", stamp, launchdLauncherPruneVersion)
+	}
+
+	// Disable launcher mode: cameracaptured must return cleanly from .orig.
+	if err := jobCmd([]string{"-root", root}); err != nil {
+		t.Fatalf("jobCmd normal: %v", err)
+	}
+	jobs, disabled, stamp = readState()
+	if jobs[camKey] == nil {
+		t.Error("cameracaptured was not restored when leaving launcher mode")
+	}
+	if _, off := disabled["com.apple.cameracaptured"]; off {
+		t.Error("cameracaptured still in disabled.plist after leaving launcher mode")
+	}
+	if stamp != launchdPruneVersion {
+		t.Errorf("stamp = %q, want %q", stamp, launchdPruneVersion)
+	}
+}
+
