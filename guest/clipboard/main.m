@@ -74,12 +74,14 @@ static void startClipboard(void) {
   });
 }
 
-@interface ClipDelegate : UIResponder <UIApplicationDelegate>
+@interface ClipSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic,strong) UIWindow *window;
 @end
-@implementation ClipDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-  self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+@implementation ClipSceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+  if (![scene isKindOfClass:UIWindowScene.class]) return;
+  UIWindowScene *windowScene = (UIWindowScene *)scene;
+  self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
   UIViewController *vc = [UIViewController new];
   vc.view.backgroundColor = UIColor.systemBackgroundColor;
   label = [[UILabel alloc] initWithFrame:vc.view.bounds];
@@ -90,8 +92,24 @@ static void startClipboard(void) {
   [vc.view addSubview:label];
   self.window.rootViewController = vc;
   [self.window makeKeyAndVisible];
-  startClipboard();
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ startClipboard(); });
+}
+@end
+
+@interface ClipDelegate : UIResponder <UIApplicationDelegate>
+@end
+@implementation ClipDelegate
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
   return YES;
+}
+- (UISceneConfiguration *)application:(UIApplication *)application
+    configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
+                                   options:(UISceneConnectionOptions *)options {
+  UISceneConfiguration *config = [[UISceneConfiguration alloc] initWithName:@"Default Configuration"
+                                                               sessionRole:connectingSceneSession.role];
+  config.delegateClass = ClipSceneDelegate.class;
+  return config;
 }
 @end
 int main(int argc, char **argv) {

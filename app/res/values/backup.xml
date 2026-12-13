@@ -1,0 +1,30 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="backup_section">System &amp; Firmware Backup</string>
+    <string name="backup_export_system">Export Ready System (.tar)</string>
+    <string name="backup_export_system_detail">Save the prepared iOS system, apps, and settings to restore later without downloading or preparing again</string>
+    <string name="backup_import_system">Import Ready System (.tar)</string>
+    <string name="backup_import_system_detail">Restore a previously exported iDroid .tar system backup directly</string>
+    <string name="backup_export_firmware">Export Downloaded Firmware (folder)</string>
+    <string name="backup_export_firmware_detail">Copy the downloaded Apple firmware files to a folder on your device</string>
+    <string name="backup_import_firmware">Import Downloaded Firmware (folder)</string>
+    <string name="backup_import_firmware_detail">Load previously exported firmware files from a folder without re-downloading</string>
+    <string name="backup_scanning">Scanning system files…</string>
+    <string name="backup_verifying">Verifying restored system…</string>
+    <string name="backup_cancel_detail">Stop the current backup or restore operation</string>
+    <string name="backup_done_banner">Completed: %1$s</string>
+    <string name="backup_failed_banner">Backup error: %1$s</string>
+    <string name="backup_cancelled_banner">Backup or restore cancelled.</string>
+    <string name="backup_busy_download">Wait for the firmware download or installation to finish first.</string>
+    <string name="backup_import_confirm_title">Replace current system?</string>
+    <string name="backup_import_confirm_body">Importing a system backup will shut down iOS and replace your current prepared system, apps, and data with the backup.</string>
+    <string name="backup_import_confirm_ok">Replace &amp; Import</string>
+    <string name="backup_no_system">No prepared iOS system is installed yet.</string>
+    <string name="backup_no_firmware">No downloaded firmware files found to export.</string>
+    <string name="backup_wrong_device">This backup is for %1$s, but the selected device is %2$s.</string>
+    <string name="backup_incomplete_archive">The backup archive is incomplete (missing sbin/launchd).</string>
+    <string name="backup_invalid_archive">The selected file is not a valid iDroid system backup (.tar).</string>
+    <string name="backup_missing_firmware_files">Folder is missing required firmware file(s): %1$s</string>
+    <string name="backup_footer">System backups (.tar) preserve symlinks, permissions, installed apps, and settings so you never have to download 11 GB again. Exporting temporarily stops iOS to keep files consistent.</string>
+    <string name="backup_setup_hint">Already exported a system backup (.tar) or firmware folder before? Import it here to skip downloading.</string>
+</resources>

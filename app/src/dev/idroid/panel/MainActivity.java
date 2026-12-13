@@ -403,6 +403,8 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        AndroidAppBridge.setForegroundActivity(this);
+        AndroidAppBridge.start(this);
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
@@ -412,6 +414,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        AndroidAppBridge.clearForegroundActivity(this);
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         pendingQuickActions = false;

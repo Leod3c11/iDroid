@@ -105,7 +105,7 @@ public final class SetupActivity extends Activity {
         setContentView(root);
 
         if (saved != null) step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
-        else if (DownloadService.running()) step = Step.FIRMWARE;
+        else if (DownloadService.running() || BackupService.running()) step = Step.FIRMWARE;
         else if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) step = Step.BACKGROUND;
         else if (Setup.needsMacGuide(this)) step = Step.FIRST_BOOT;
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
@@ -239,7 +239,7 @@ public final class SetupActivity extends Activity {
      * a firmware is downloaded or installed: that is the current device's.
      */
     private void choose(Device d) {
-        if (DownloadService.running()) {
+        if (DownloadService.running() || BackupService.running()) {
             android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
             return;
         }
@@ -438,7 +438,8 @@ public final class SetupActivity extends Activity {
         return Kernel.hasFirmware(this) + "/" + FirmwareDownload.downloaded(this) + "/" + DownloadService.running()
                 + "/" + (s.phase == FirmwareDownload.Phase.FAILED) + "/" + DownloadService.installing()
                 + "/" + FirmwareInstall.status.phase + "/" + DownloadService.localRunning()
-                + "/" + (FirmwareDownload.have(this) == 0);
+                + "/" + (FirmwareDownload.have(this) == 0)
+                + "/" + BackupService.running() + "/" + SystemBackup.status.phase;
     }
 
     /** The install's step, in words (the notification shows it too). */
@@ -465,6 +466,16 @@ public final class SetupActivity extends Activity {
         String total = Setup.bytes(FirmwareDownload.total(this));
         Device device = Device.current(this);
         text(body, getString(R.string.firmware_body, device.version, device.build, device.name, total, device.system), 16, WHITE);
+        if (BackupService.running()) {
+            boolean fw = SystemBackup.status.op == SystemBackup.Operation.IMPORT_FIRMWARE;
+            text(body, getString(fw ? R.string.backup_import_firmware : R.string.backup_import_system), 15, WHITE);
+            progress = ui.progress(body, dp(20));
+            progressText = text(body, "", 15, WHITE);
+            progressDetail = text(body, "", 14, GREY);
+            button(body, getString(android.R.string.cancel), v -> BackupService.cancel(this));
+            updateProgress();
+            return;
+        }
         if (DownloadService.localRunning()) {
             text(body, getString(R.string.local_install), 15, WHITE);
             progress = ui.progress(body, dp(20));
@@ -474,16 +485,33 @@ public final class SetupActivity extends Activity {
             updateProgress();
             return;
         }
+        if (!DownloadService.running() && SystemBackup.status.phase == SystemBackup.Phase.FAILED
+                && SystemBackup.status.error != null) {
+            text(body, getString(R.string.backup_failed_banner, SystemBackup.status.error), 15, RED);
+        }
         if (!DownloadService.running() && FirmwareInstall.status.phase == FirmwareInstall.Phase.FAILED)
             text(body, FirmwareInstall.status.error, 15, RED);
         if (!DownloadService.running() && !FirmwareDownload.downloaded(this)
-                && FirmwareDownload.have(this) == 0 && Setup.storageOkLocal(this)) {
-            button(body, getString(R.string.local_open), v -> {
+                && FirmwareDownload.have(this) == 0) {
+            if (Setup.storageOkLocal(this)) {
+                button(body, getString(R.string.local_open), v -> {
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+                    pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    launchPicker(pick, 42);
+                });
+                text(body, getString(R.string.local_hint), 14, GREY);
+            }
+            button(body, getString(R.string.backup_import_system), v -> {
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
                 pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivityForResult(pick, 42);
+                launchPicker(pick, 43);
             });
-            text(body, getString(R.string.local_hint), 14, GREY);
+            button(body, getString(R.string.backup_import_firmware), v -> {
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                launchPicker(pick, 44);
+            });
+            text(body, getString(R.string.backup_setup_hint), 14, GREY);
         }
         if (FirmwareDownload.downloaded(this)) {
             // Downloaded: made into the root on this device (FirmwareInstall), which takes minutes.
@@ -541,6 +569,14 @@ public final class SetupActivity extends Activity {
         if (started) button(body, getString(R.string.firmware_cancel), v -> cancelDownload());
     }
 
+    private void launchPicker(Intent intent, int reqCode) {
+        try {
+            startActivityForResult(intent, reqCode);
+        } catch (android.content.ActivityNotFoundException e) {
+            android.widget.Toast.makeText(this, R.string.ipa_no_picker, android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     /**
      * Gives up a paused or failed download: what has come so far is deleted, once the user says
      * so, and the download starts from nothing next time. Not while it runs: pause it first.
@@ -560,17 +596,48 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == 42 && result == RESULT_OK && data != null && data.getData() != null
-                && !DownloadService.running() && !Kernel.hasFirmware(this)
-                && !FirmwareDownload.downloaded(this) && FirmwareDownload.have(this) == 0
-                && Setup.storageOkLocal(this)) {
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == 42 && !DownloadService.running() && !BackupService.running()
+                && !Kernel.hasFirmware(this) && !FirmwareDownload.downloaded(this)
+                && FirmwareDownload.have(this) == 0 && Setup.storageOkLocal(this)) {
             DownloadService.startLocal(this, data.getData());
+            main.postDelayed(this::render, 100);
+        } else if (request == 43 && !DownloadService.running() && !BackupService.running()) {
+            BackupService.startImportSystem(this, data.getData());
+            main.postDelayed(this::render, 100);
+        } else if (request == 44 && !DownloadService.running() && !BackupService.running()) {
+            BackupService.startImportFirmware(this, data.getData());
             main.postDelayed(this::render, 100);
         }
     }
 
     private void updateProgress() {
         if (progress == null) return;
+        if (BackupService.running()) {
+            SystemBackup.Status b = SystemBackup.status;
+            boolean indet = b.phase == SystemBackup.Phase.SCANNING || b.phase == SystemBackup.Phase.VERIFYING
+                    || b.totalBytes <= 0;
+            progress.setIndeterminate(indet);
+            if (!indet) {
+                int permille = (int) Math.min(1000, b.doneBytes * 1000 / b.totalBytes);
+                progress.setProgress(permille);
+                String line = Setup.bytes(b.doneBytes) + " / " + Setup.bytes(b.totalBytes) + " (" + (permille / 10) + "%)";
+                if (b.speed > 0) line += " · " + Setup.bytes((long) b.speed) + "/s";
+                progressText.setText(line);
+            } else if (b.phase == SystemBackup.Phase.SCANNING) {
+                progressText.setText(R.string.backup_scanning);
+            } else if (b.phase == SystemBackup.Phase.VERIFYING) {
+                progressText.setText(R.string.backup_verifying);
+            } else {
+                progressText.setText(Setup.bytes(b.doneBytes));
+            }
+            String det = b.detail != null ? b.detail : "";
+            if (b.totalItems > 0) det = b.doneItems + "/" + b.totalItems + (det.isEmpty() ? "" : " · " + det);
+            progressDetail.setText(det);
+            progressDetail.setTextColor(GREY);
+            return;
+        }
+        progress.setIndeterminate(false);
         if (FirmwareDownload.downloaded(this) || DownloadService.localRunning()) {
             FirmwareInstall.Status i = FirmwareInstall.status;
             boolean on = DownloadService.installing();

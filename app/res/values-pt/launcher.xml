@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <string name="bridge_section">Apps Android no iOS</string>
+    <string name="bridge_footer">Os apps Android aparecem direto na Tela Inicial do iOS com os ícones nativos. Ao tocar em um deles, o app Android abre na hora e, ao voltar, você retorna limpo para o SpringBoard. Atalhos antigos são atualizados automaticamente ao iniciar o iOS.</string>
     <string name="launcher_section">SpringBoard Launcher</string>
     <string name="launcher_mode">Modo SpringBoard Launcher</string>
     <string name="launcher_mode_on">Disponível como tela inicial do Android; desativa o daemon da câmera para economizar RAM e GPU</string>
@@ -7,17 +9,33 @@
     <string name="launcher_set_home">App de tela inicial padrão</string>
     <string name="launcher_set_home_active">O iDroid já é sua tela inicial padrão</string>
     <string name="launcher_set_home_choose">Escolher o iDroid nas configurações de tela inicial do Android</string>
-    <string name="launcher_apps">Apps Android na Tela Inicial</string>
-    <string name="launcher_apps_detail">Adicionar ícones de apps Android no SpringBoard do iOS</string>
+    <string name="launcher_apps">Escolher apps Android para o iOS</string>
+    <string name="launcher_apps_detail">Adicionar ícones de apps nativos do Android no SpringBoard do iOS</string>
+    <string name="launcher_apps_detail_count">%1$d app(s) Android no iOS · toque para adicionar ou atualizar</string>
+    <string name="launcher_apps_quick">Adicionar apps essenciais rapidamente</string>
+    <string name="launcher_apps_quick_detail">Pré-seleciona apps instalados do dia a dia (WhatsApp, Telegram, Chrome, YouTube, Câmera, Play Store…)</string>
+    <string name="launcher_apps_rebuild">Atualizar e corrigir atalhos já instalados</string>
+    <string name="launcher_apps_rebuild_detail">Renova ícones e aplica a nova ponte UIScene do iOS 27 em todos os apps Android já adicionados</string>
+    <string name="launcher_apps_rebuild_short">Atualizar já no iOS</string>
+    <string name="launcher_apps_rebuilding">Atualizando %1$d atalho(s) de apps Android no iOS…</string>
+    <string name="launcher_apps_none_installed">Nenhum app Android foi adicionado ao iOS ainda.</string>
     <string name="launcher_apps_title">Adicionar apps Android ao iOS</string>
     <string name="launcher_apps_search">Buscar apps Android…</string>
+    <string name="launcher_apps_tip">Toque para selecionar · Segure um app para testar a abertura no Android</string>
+    <string name="launcher_apps_filter_all">Todos (%1$d)</string>
+    <string name="launcher_apps_filter_installed">No iOS (%1$d)</string>
+    <string name="launcher_apps_select_visible">Selecionar visíveis</string>
+    <string name="launcher_apps_clear_visible">Limpar visíveis</string>
     <string name="launcher_apps_loading">Carregando apps instalados…</string>
     <string name="launcher_apps_empty">Nenhum app Android encontrado.</string>
     <string name="launcher_apps_install">Adicionar selecionados</string>
-    <string name="launcher_apps_installed_tag">adicionado</string>
+    <string name="launcher_apps_install_count">Adicionar (%1$d)</string>
+    <string name="launcher_apps_installed_tag">no iOS</string>
     <string name="launcher_apps_staging">Adicionando %1$d app(s) à Tela Inicial do iOS…</string>
     <string name="launcher_apps_failed">Não foi possível adicionar os atalhos de apps Android.</string>
     <string name="launcher_apps_unavailable">Esta compilação não inclui a ponte de apps Android.</string>
+    <string name="launcher_apps_not_installed">App Android não instalado: %1$s</string>
+    <string name="launcher_apps_launch_failed">Não foi possível abrir o app Android: %1$s</string>
     <string name="launcher_settings_app">Ajustes iDroid</string>
     <string name="launcher_footer">A redução de daemons vale após reiniciar o iOS. Mantenha o ícone “Ajustes iDroid” na Tela Inicial para acessar estas opções.</string>
 </resources>

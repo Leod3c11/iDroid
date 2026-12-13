@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <string name="bridge_section">Android Apps on iOS</string>
+    <string name="bridge_footer">Android apps appear directly on the iOS Home Screen with their native icons. Tapping one opens the real Android app immediately and returns to SpringBoard when you switch back. Legacy shortcuts upgrade automatically on boot.</string>
     <string name="launcher_section">SpringBoard Launcher</string>
     <string name="launcher_mode">SpringBoard Launcher mode</string>
     <string name="launcher_mode_on">Available as Android Home app; skips camera daemon to save RAM and GPU</string>
@@ -9,15 +11,31 @@
     <string name="launcher_set_home_choose">Choose iDroid in Android Home settings</string>
     <string name="launcher_apps">Android apps on Home Screen</string>
     <string name="launcher_apps_detail">Add native Android app icons to the iOS SpringBoard</string>
+    <string name="launcher_apps_detail_count">%1$d Android app(s) on iOS · tap to add or update</string>
+    <string name="launcher_apps_quick">Quick-add essential Android apps</string>
+    <string name="launcher_apps_quick_detail">Pre-select installed daily apps (WhatsApp, Telegram, Chrome, YouTube, Camera, Play Store…)</string>
+    <string name="launcher_apps_rebuild">Update &amp; repair installed shortcuts</string>
+    <string name="launcher_apps_rebuild_detail">Refresh icons and apply the latest iOS 27 UIScene launcher bridge to all added Android apps</string>
+    <string name="launcher_apps_rebuild_short">Update added</string>
+    <string name="launcher_apps_rebuilding">Updating %1$d Android app shortcut(s) on iOS…</string>
+    <string name="launcher_apps_none_installed">No Android apps have been added to iOS yet.</string>
     <string name="launcher_apps_title">Add Android apps to iOS</string>
     <string name="launcher_apps_search">Search Android apps…</string>
+    <string name="launcher_apps_tip">Tap to select · Long-press an app to test launching it on Android</string>
+    <string name="launcher_apps_filter_all">All (%1$d)</string>
+    <string name="launcher_apps_filter_installed">On iOS (%1$d)</string>
+    <string name="launcher_apps_select_visible">Select visible</string>
+    <string name="launcher_apps_clear_visible">Clear visible</string>
     <string name="launcher_apps_loading">Loading installed apps…</string>
     <string name="launcher_apps_empty">No launchable Android apps found.</string>
     <string name="launcher_apps_install">Add selected</string>
-    <string name="launcher_apps_installed_tag">added</string>
+    <string name="launcher_apps_install_count">Add (%1$d)</string>
+    <string name="launcher_apps_installed_tag">on iOS</string>
     <string name="launcher_apps_staging">Adding %1$d app(s) to iOS Home Screen…</string>
     <string name="launcher_apps_failed">Could not stage Android app shortcuts.</string>
     <string name="launcher_apps_unavailable">This build does not include the Android app bridge.</string>
+    <string name="launcher_apps_not_installed">Android app is not installed: %1$s</string>
+    <string name="launcher_apps_launch_failed">Could not open Android app: %1$s</string>
     <string name="launcher_settings_app">iDroid Settings</string>
     <string name="launcher_footer">Daemon changes apply after restarting iOS. Keep “iDroid Settings” on your Home Screen to manage launcher options.</string>
 </resources>

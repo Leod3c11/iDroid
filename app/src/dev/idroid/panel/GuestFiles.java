@@ -51,6 +51,7 @@ final class GuestFiles {
         registry(c, root);
         if (!LauncherMode.isEnabled(c) && Gpu.isGuestCameraEnabled(c)) camera(c, root);
         else removeCamera(root);
+        AndroidAppBridge.upgradeInstalledBridgesIfNeeded(c, root);
     }
 
     private static void removeCamera(File root) {

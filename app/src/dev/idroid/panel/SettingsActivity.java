@@ -40,12 +40,46 @@ public final class SettingsActivity extends Activity {
     private LinearLayout body;
     private ScrollView scroll;
     private TextView updateDetail, logsDetail, gpuTestDetail;
+    private android.widget.ProgressBar backupBar;
+    private TextView backupProgressText, backupProgressDetail;
+    private boolean wasBackupRunning;
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final BootDiagnostics diagnostics = new BootDiagnostics();
     private static final int PICK_DRIVER = 0x564B;
+    private static final int EXPORT_SYSTEM = 0x4201;
+    private static final int IMPORT_SYSTEM = 0x4202;
+    private static final int EXPORT_FIRMWARE = 0x4203;
+    private static final int IMPORT_FIRMWARE = 0x4204;
+
+    private final Runnable backupPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            boolean running = BackupService.running();
+            if (running) {
+                if (page == Page.MAIN) {
+                    if (!wasBackupRunning || backupBar == null) {
+                        wasBackupRunning = true;
+                        render();
+                    } else {
+                        updateBackupProgress();
+                    }
+                }
+                mainHandler.postDelayed(this, 500);
+            } else if (wasBackupRunning) {
+                wasBackupRunning = false;
+                if (page == Page.MAIN) render();
+            }
+        }
+    };
 
     @Override protected void onStart() {
         super.onStart();
         diagnostics.resume();
+        if (BackupService.running() || wasBackupRunning) {
+            mainHandler.removeCallbacks(backupPoll);
+            mainHandler.post(backupPoll);
+        }
     }
 
     private boolean paused;
@@ -64,6 +98,7 @@ public final class SettingsActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        mainHandler.removeCallbacks(backupPoll);
         diagnostics.pause();
         super.onStop();
     }
@@ -74,6 +109,21 @@ public final class SettingsActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == PICK_DRIVER) {
             if (result == RESULT_OK && data != null && data.getData() != null) importDriver(data.getData());
+            return;
+        }
+        if (request == EXPORT_SYSTEM || request == IMPORT_SYSTEM
+                || request == EXPORT_FIRMWARE || request == IMPORT_FIRMWARE) {
+            if (result != RESULT_OK || data == null || data.getData() == null) return;
+            android.net.Uri uri = data.getData();
+            if (request == EXPORT_SYSTEM) {
+                startBackup(() -> BackupService.startExportSystem(this, uri));
+            } else if (request == IMPORT_SYSTEM) {
+                confirmAndImportSystem(uri);
+            } else if (request == EXPORT_FIRMWARE) {
+                startBackup(() -> BackupService.startExportFirmware(this, uri));
+            } else {
+                startBackup(() -> BackupService.startImportFirmware(this, uri));
+            }
             return;
         }
         InstallActivity.picked(this, request, result, data);
@@ -166,6 +216,8 @@ public final class SettingsActivity extends Activity {
     private void render() {
         body.removeAllViews();
         updateDetail = logsDetail = gpuTestDetail = null;
+        backupBar = null;
+        backupProgressText = backupProgressDetail = null;
         switch (page) {
             case MAIN: main(); break;
             case ABOUT: about(); break;
@@ -213,6 +265,10 @@ public final class SettingsActivity extends Activity {
                         BatteryLink.setWatchOnCharger(this, checked);
                         button.post(this::render);
                     });
+        }
+        addBackupCard();
+        if (current.ios() && AndroidAppBridge.isAvailable(this)) {
+            addAndroidAppsCard();
         }
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
@@ -304,8 +360,6 @@ public final class SettingsActivity extends Activity {
                         getString(isDefault ? R.string.launcher_set_home_active : R.string.launcher_set_home_choose),
                         v -> LauncherMode.openHomeSettings(this));
             }
-            row(launcher, getString(R.string.launcher_apps), getString(R.string.launcher_apps_detail),
-                    v -> AndroidAppBridge.showPicker(this));
             ui.footer(launcher, getString(R.string.launcher_footer));
 
             // The features of the running iOS, apart from how it is shown.
@@ -328,6 +382,176 @@ public final class SettingsActivity extends Activity {
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    private void addAndroidAppsCard() {
+        LinearLayout bridge = group(getString(R.string.bridge_section));
+        int count = AndroidAppBridge.installedCount(this);
+        String detail = count > 0
+                ? getString(R.string.launcher_apps_detail_count, count)
+                : getString(R.string.launcher_apps_detail);
+        row(bridge, getString(R.string.launcher_apps), detail, v -> AndroidAppBridge.showPicker(this));
+        row(bridge, getString(R.string.launcher_apps_quick), getString(R.string.launcher_apps_quick_detail),
+                v -> AndroidAppBridge.showQuickAddPicker(this));
+        row(bridge, getString(R.string.launcher_apps_rebuild), getString(R.string.launcher_apps_rebuild_detail),
+                v -> AndroidAppBridge.rebuildInstalled(this));
+        ui.footer(bridge, getString(R.string.bridge_footer));
+    }
+
+    private void addBackupCard() {
+        LinearLayout backup = group(getString(R.string.backup_section));
+        SystemBackup.Status s = SystemBackup.status;
+        if (BackupService.running()) {
+            wasBackupRunning = true;
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(16), dp(14), dp(16), dp(8));
+            TextView opTitle = label(box, backupOpTitle(s.op), 16, WHITE);
+            opTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            backupBar = ui.progress(box, dp(10));
+            backupProgressText = label(box, "", 14, WHITE);
+            backupProgressText.setPadding(0, dp(8), 0, 0);
+            backupProgressDetail = label(box, "", 12, GREY);
+            backupProgressDetail.setSingleLine(true);
+            backupProgressDetail.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            backup.addView(box);
+            updateBackupProgress();
+            row(backup, getString(android.R.string.cancel), getString(R.string.backup_cancel_detail),
+                    v -> BackupService.cancel(this));
+            mainHandler.removeCallbacks(backupPoll);
+            mainHandler.postDelayed(backupPoll, 500);
+            return;
+        }
+        if (s.phase == SystemBackup.Phase.DONE && s.op != null) {
+            TextView banner = label(backup, getString(R.string.backup_done_banner, backupOpTitle(s.op)), 14, GREEN);
+            banner.setPadding(dp(16), dp(12), dp(16), dp(8));
+        } else if (s.phase == SystemBackup.Phase.FAILED && s.error != null) {
+            TextView banner = label(backup, getString(R.string.backup_failed_banner, s.error), 14, RED);
+            banner.setPadding(dp(16), dp(12), dp(16), dp(8));
+        } else if (s.phase == SystemBackup.Phase.CANCELLED) {
+            TextView banner = label(backup, getString(R.string.backup_cancelled_banner), 14, GREY);
+            banner.setPadding(dp(16), dp(12), dp(16), dp(8));
+        }
+        if (Kernel.hasFirmware(this)) {
+            row(backup, getString(R.string.backup_export_system), getString(R.string.backup_export_system_detail),
+                    v -> pickExportSystem());
+        }
+        row(backup, getString(R.string.backup_import_system), getString(R.string.backup_import_system_detail),
+                v -> pickImportSystem());
+        if (FirmwareDownload.downloaded(this)) {
+            row(backup, getString(R.string.backup_export_firmware), getString(R.string.backup_export_firmware_detail),
+                    v -> pickExportFirmware());
+        }
+        row(backup, getString(R.string.backup_import_firmware), getString(R.string.backup_import_firmware_detail),
+                v -> pickImportFirmware());
+        ui.footer(backup, getString(R.string.backup_footer));
+    }
+
+    private void updateBackupProgress() {
+        if (backupBar == null || backupProgressText == null || backupProgressDetail == null) return;
+        SystemBackup.Status s = SystemBackup.status;
+        boolean indet = s.phase == SystemBackup.Phase.SCANNING || s.phase == SystemBackup.Phase.VERIFYING
+                || s.totalBytes <= 0;
+        backupBar.setIndeterminate(indet);
+        if (!indet) {
+            int permille = (int) Math.min(1000, s.doneBytes * 1000 / s.totalBytes);
+            backupBar.setProgress(permille);
+            String line = Setup.bytes(s.doneBytes) + " / " + Setup.bytes(s.totalBytes) + " (" + (permille / 10) + "%)";
+            if (s.speed > 0) line += " · " + Setup.bytes((long) s.speed) + "/s";
+            backupProgressText.setText(line);
+        } else if (s.phase == SystemBackup.Phase.SCANNING) {
+            backupProgressText.setText(R.string.backup_scanning);
+        } else if (s.phase == SystemBackup.Phase.VERIFYING) {
+            backupProgressText.setText(R.string.backup_verifying);
+        } else {
+            backupProgressText.setText(Setup.bytes(s.doneBytes));
+        }
+        String det = s.detail != null ? s.detail : "";
+        if (s.totalItems > 0) det = s.doneItems + "/" + s.totalItems + (det.isEmpty() ? "" : " · " + det);
+        backupProgressDetail.setText(det);
+    }
+
+    private String backupOpTitle(SystemBackup.Operation op) {
+        if (op == null) return getString(R.string.backup_section);
+        switch (op) {
+            case EXPORT_SYSTEM: return getString(R.string.backup_export_system);
+            case IMPORT_SYSTEM: return getString(R.string.backup_import_system);
+            case EXPORT_FIRMWARE: return getString(R.string.backup_export_firmware);
+            case IMPORT_FIRMWARE: return getString(R.string.backup_import_firmware);
+            default: return getString(R.string.backup_section);
+        }
+    }
+
+    private boolean canStartBackup() {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.backup_busy_download, android.widget.Toast.LENGTH_LONG).show();
+            return false;
+        }
+        if (BackupService.running()) return false;
+        return true;
+    }
+
+    private void pickExportSystem() {
+        if (!canStartBackup()) return;
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                .setType("application/x-tar")
+                .putExtra(android.content.Intent.EXTRA_TITLE, SystemBackup.defaultSystemArchiveName(this));
+        launchPicker(i, EXPORT_SYSTEM);
+    }
+
+    private void pickImportSystem() {
+        if (!canStartBackup()) return;
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                .setType("*/*");
+        launchPicker(i, IMPORT_SYSTEM);
+    }
+
+    private void pickExportFirmware() {
+        if (!canStartBackup()) return;
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        launchPicker(i, EXPORT_FIRMWARE);
+    }
+
+    private void pickImportFirmware() {
+        if (!canStartBackup()) return;
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        launchPicker(i, IMPORT_FIRMWARE);
+    }
+
+    private void launchPicker(android.content.Intent intent, int reqCode) {
+        try {
+            startActivityForResult(intent, reqCode);
+        } catch (android.content.ActivityNotFoundException e) {
+            android.widget.Toast.makeText(this, R.string.ipa_no_picker, android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void confirmAndImportSystem(android.net.Uri uri) {
+        if (!Kernel.hasFirmware(this)) {
+            startBackup(() -> BackupService.startImportSystem(this, uri));
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.backup_import_confirm_title)
+                .setMessage(R.string.backup_import_confirm_body)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.backup_import_confirm_ok,
+                        (d, w) -> startBackup(() -> BackupService.startImportSystem(this, uri)))
+                .show();
+    }
+
+    private void startBackup(Runnable starter) {
+        if (!canStartBackup()) return;
+        starter.run();
+        wasBackupRunning = true;
+        mainHandler.removeCallbacks(backupPoll);
+        mainHandler.postDelayed(this::render, 120);
+        mainHandler.postDelayed(backupPoll, 400);
     }
 
     private void chooseGpuDriver(Gpu.DriverPreference current) {
@@ -445,7 +669,7 @@ public final class SettingsActivity extends Activity {
      * firmware is downloaded or installed: that is the current device's.
      */
     private void switchTo(Device d) {
-        if (DownloadService.running()) {
+        if (DownloadService.running() || BackupService.running()) {
             android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
             return;
         }
