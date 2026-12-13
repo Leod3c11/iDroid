@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="shared_section">Armazenamento Compartilhado (iOS ↔ Android)</string>
+    <string name="shared_photo_sync">Salvar fotos e vídeos do iOS na Galeria Android</string>
+    <string name="shared_photo_sync_on">Ativo: fotos, capturas e vídeos feitos no iOS são salvos automaticamente em DCIM/iDroid</string>
+    <string name="shared_photo_sync_on_count">Ativo · %1$d foto(s)/vídeo(s) salvos em DCIM/iDroid</string>
+    <string name="shared_photo_sync_off">Desativado: fotos da câmera do iOS ficam apenas dentro do iOS</string>
+    <string name="shared_convert_heic">Converter fotos HEIC do iOS para JPEG</string>
+    <string name="shared_convert_heic_on">Converte fotos .heic para .jpg para máxima compatibilidade com redes sociais</string>
+    <string name="shared_convert_heic_off">Mantém o formato original do iOS (.heic / .jpg / .mov) sem perda de qualidade</string>
+    <string name="shared_folder">Pasta compartilhada (sincronização 2 vias)</string>
+    <string name="shared_folder_detail">Escolha uma pasta do Android para sincronizar nos dois sentidos com Arquivos → No Meu iPhone → Android</string>
+    <string name="shared_folder_active">Conectada: %1$s (toque para trocar)</string>
+    <string name="shared_folder_clear">Desconectar pasta compartilhada</string>
+    <string name="shared_folder_clear_detail">Parar de sincronizar %1$s (os arquivos já salvos são mantidos)</string>
+    <string name="shared_send_to_ios">Enviar fotos ou arquivos para o iOS</string>
+    <string name="shared_send_to_ios_detail">Copia arquivos do Android direto para Arquivos → No Meu iPhone → Android</string>
+    <string name="shared_sync_now">Sincronizar arquivos agora</string>
+    <string name="shared_sync_now_detail">Verifica imediatamente o Rolo da Câmera do iOS e a pasta compartilhada</string>
+    <string name="shared_sync_now_count">%1$d foto(s)/vídeo(s) e %2$d arquivo(s) sincronizados até agora</string>
+    <string name="shared_sync_done">Sincronizado: %1$d foto(s)/vídeo(s) na Galeria e %2$d arquivo(s) compartilhados</string>
+    <string name="shared_sync_up_to_date">Tudo já está sincronizado.</string>
+    <string name="shared_sync_failed">Erro na sincronização: %1$s</string>
+    <string name="shared_media_saved_toast">%1$d nova(s) foto(s)/vídeo(s) do iOS salva(s) na Galeria Android (DCIM/iDroid)</string>
+    <string name="shared_import_done">%1$d arquivo(s) enviado(s) para o iOS (Arquivos → No Meu iPhone → Android)</string>
+    <string name="shared_import_failed">Não foi possível enviar os arquivos selecionados para o iOS.</string>
+    <string name="shared_footer">Fotos e vídeos feitos no iOS aparecem automaticamente na sua Galeria do Android (álbum DCIM/iDroid) prontos para postar. Os arquivos compartilhados aparecem no app Arquivos do iOS em No Meu iPhone → Android.</string>
+</resources>

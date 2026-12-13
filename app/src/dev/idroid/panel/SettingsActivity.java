@@ -50,6 +50,8 @@ public final class SettingsActivity extends Activity {
     private static final int IMPORT_SYSTEM = 0x4202;
     private static final int EXPORT_FIRMWARE = 0x4203;
     private static final int IMPORT_FIRMWARE = 0x4204;
+    private static final int PICK_SHARED_FOLDER = 0x4205;
+    private static final int PICK_IMPORT_FILES = 0x4206;
 
     private final Runnable backupPoll = new Runnable() {
         @Override
@@ -109,6 +111,29 @@ public final class SettingsActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == PICK_DRIVER) {
             if (result == RESULT_OK && data != null && data.getData() != null) importDriver(data.getData());
+            return;
+        }
+        if (request == PICK_SHARED_FOLDER) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                SharedStorage.setSharedFolder(this, data.getData());
+                render();
+            }
+            return;
+        }
+        if (request == PICK_IMPORT_FILES) {
+            if (result == RESULT_OK && data != null) {
+                java.util.List<android.net.Uri> uris = new java.util.ArrayList<>();
+                android.content.ClipData clip = data.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        android.net.Uri u = clip.getItemAt(i).getUri();
+                        if (u != null) uris.add(u);
+                    }
+                } else if (data.getData() != null) {
+                    uris.add(data.getData());
+                }
+                if (!uris.isEmpty()) SharedStorage.importFilesToIos(this, uris);
+            }
             return;
         }
         if (request == EXPORT_SYSTEM || request == IMPORT_SYSTEM
@@ -267,6 +292,9 @@ public final class SettingsActivity extends Activity {
                     });
         }
         addBackupCard();
+        if (current.ios()) {
+            addSharedStorageCard();
+        }
         if (current.ios() && AndroidAppBridge.isAvailable(this)) {
             addAndroidAppsCard();
         }
@@ -382,6 +410,66 @@ public final class SettingsActivity extends Activity {
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    private void addSharedStorageCard() {
+        LinearLayout shared = group(getString(R.string.shared_section));
+        boolean photoOn = SharedStorage.isPhotoSyncEnabled(this);
+        int mediaCount = SharedStorage.syncedMediaCount(this);
+        String photoDetail = photoOn
+                ? (mediaCount > 0 ? getString(R.string.shared_photo_sync_on_count, mediaCount)
+                        : getString(R.string.shared_photo_sync_on))
+                : getString(R.string.shared_photo_sync_off);
+        ui.switchRow(shared, getString(R.string.shared_photo_sync), photoDetail, photoOn,
+                (button, checked) -> {
+                    SharedStorage.setPhotoSyncEnabled(this, checked);
+                    if (checked) SharedStorage.syncNowAsync(this, false);
+                    button.post(this::render);
+                });
+        if (photoOn) {
+            boolean heic = SharedStorage.isConvertHeicEnabled(this);
+            ui.switchRow(shared, getString(R.string.shared_convert_heic),
+                    getString(heic ? R.string.shared_convert_heic_on : R.string.shared_convert_heic_off), heic,
+                    (button, checked) -> {
+                        SharedStorage.setConvertHeicEnabled(this, checked);
+                        button.post(this::render);
+                    });
+        }
+        String folderName = SharedStorage.sharedFolderName(this);
+        row(shared, getString(R.string.shared_folder),
+                folderName != null ? getString(R.string.shared_folder_active, folderName)
+                        : getString(R.string.shared_folder_detail),
+                v -> pickSharedFolder());
+        if (folderName != null) {
+            row(shared, getString(R.string.shared_folder_clear),
+                    getString(R.string.shared_folder_clear_detail, folderName),
+                    v -> { SharedStorage.clearSharedFolder(this); render(); });
+        }
+        row(shared, getString(R.string.shared_send_to_ios), getString(R.string.shared_send_to_ios_detail),
+                v -> pickFilesToSendToIos());
+        int fileCount = SharedStorage.syncedFileCount(this);
+        row(shared, getString(R.string.shared_sync_now),
+                fileCount > 0 ? getString(R.string.shared_sync_now_count, mediaCount, fileCount)
+                        : getString(R.string.shared_sync_now_detail),
+                v -> SharedStorage.syncNowAsync(this, true));
+        ui.footer(shared, getString(R.string.shared_footer));
+    }
+
+    private void pickSharedFolder() {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        launchPicker(i, PICK_SHARED_FOLDER);
+    }
+
+    private void pickFilesToSendToIos() {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        launchPicker(i, PICK_IMPORT_FILES);
     }
 
     private void addAndroidAppsCard() {

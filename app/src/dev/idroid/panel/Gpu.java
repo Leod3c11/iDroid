@@ -608,6 +608,7 @@ final class Gpu {
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log));
         b.environment().put("HOME", dir.getPath());
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
+        b.environment().put("M2V_SHIFT_TEXEL_OFFSET", "1");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         return b.start();
     }

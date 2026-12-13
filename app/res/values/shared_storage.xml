@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="shared_section">Shared Storage (iOS ↔ Android)</string>
+    <string name="shared_photo_sync">Save iOS photos &amp; videos to Android Gallery</string>
+    <string name="shared_photo_sync_on">Active: photos, screenshots &amp; videos taken in iOS save automatically to DCIM/iDroid</string>
+    <string name="shared_photo_sync_on_count">Active · %1$d photo(s)/video(s) saved to DCIM/iDroid</string>
+    <string name="shared_photo_sync_off">Off: iOS Camera photos stay only inside iOS</string>
+    <string name="shared_convert_heic">Convert iOS HEIC photos to JPEG</string>
+    <string name="shared_convert_heic_on">Converts .heic photos to .jpg for maximum compatibility with social apps</string>
+    <string name="shared_convert_heic_off">Keeps original iOS format (.heic / .jpg / .mov) with zero quality loss</string>
+    <string name="shared_folder">Shared folder (2-way sync)</string>
+    <string name="shared_folder_detail">Pick a folder on Android to sync both ways with iOS Files → On My iPhone → Android</string>
+    <string name="shared_folder_active">Connected: %1$s (tap to change)</string>
+    <string name="shared_folder_clear">Disconnect shared folder</string>
+    <string name="shared_folder_clear_detail">Stop syncing %1$s (existing files are kept)</string>
+    <string name="shared_send_to_ios">Send photos or files to iOS</string>
+    <string name="shared_send_to_ios_detail">Copy files from Android into iOS Files → On My iPhone → Android</string>
+    <string name="shared_sync_now">Sync shared files now</string>
+    <string name="shared_sync_now_detail">Scan iOS Camera Roll and shared folder immediately</string>
+    <string name="shared_sync_now_count">%1$d photo(s)/video(s) and %2$d file(s) synced so far</string>
+    <string name="shared_sync_done">Synced: %1$d photo(s)/video(s) to Gallery, %2$d shared file(s)</string>
+    <string name="shared_sync_up_to_date">Everything is already up to date.</string>
+    <string name="shared_sync_failed">Sync error: %1$s</string>
+    <string name="shared_media_saved_toast">%1$d new iOS photo(s)/video(s) saved to Android Gallery (DCIM/iDroid)</string>
+    <string name="shared_import_done">Sent %1$d file(s) to iOS (Files → On My iPhone → Android)</string>
+    <string name="shared_import_failed">Could not send selected files to iOS.</string>
+    <string name="shared_footer">Photos and videos captured in iOS appear automatically in your Android Gallery (album DCIM/iDroid) ready to share or post. Shared files appear in the iOS Files app under On My iPhone → Android.</string>
+</resources>

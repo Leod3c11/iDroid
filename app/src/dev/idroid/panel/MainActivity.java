@@ -405,6 +405,7 @@ public final class MainActivity extends Activity {
         resumed = true;
         AndroidAppBridge.setForegroundActivity(this);
         AndroidAppBridge.start(this);
+        SharedStorage.start(this);
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
@@ -415,6 +416,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         resumed = false;
         AndroidAppBridge.clearForegroundActivity(this);
+        SharedStorage.pause(this);
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         pendingQuickActions = false;

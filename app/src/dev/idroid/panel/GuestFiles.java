@@ -52,6 +52,7 @@ final class GuestFiles {
         if (!LauncherMode.isEnabled(c) && Gpu.isGuestCameraEnabled(c)) camera(c, root);
         else removeCamera(root);
         AndroidAppBridge.upgradeInstalledBridgesIfNeeded(c, root);
+        SharedStorage.ensureIosSharedFolder(root);
     }
 
     private static void removeCamera(File root) {
