@@ -248,6 +248,31 @@ final class SystemBackup {
                             } catch (ErrnoException ex) {
                                 throw new IOException("Cannot restore symlink " + path + ": " + ex.getMessage(), ex);
                             }
+                        } else if (entry.type == TarEntry.TYPE_HARDLINK) {
+                            String targetPath = entry.linkName != null ? entry.linkName : "";
+                            while (targetPath.startsWith("./")) targetPath = targetPath.substring(2);
+                            if (targetPath.startsWith("root/")) {
+                                String targetSub = targetPath.substring(5);
+                                if (!isSafeRelativePath(targetSub)) {
+                                    throw new IOException("Unsafe hardlink target in backup archive: " + targetPath);
+                                }
+                                File targetFile = new File(staging, targetSub);
+                                File parent = dst.getParentFile();
+                                if (parent != null && !parent.exists()) parent.mkdirs();
+                                if (dst.exists() || isSymlink(dst)) dst.delete();
+                                if (targetFile.exists()) {
+                                    try {
+                                        Os.link(targetFile.getPath(), dst.getPath());
+                                    } catch (ErrnoException ex) {
+                                        try (InputStream lin = new FileInputStream(targetFile);
+                                             OutputStream lout = new FileOutputStream(dst)) {
+                                            copyStream(lin, lout, buf, null, cancelled);
+                                        }
+                                        try { Os.chmod(dst.getPath(), entry.mode & 07777); } catch (ErrnoException ignored) { }
+                                    }
+                                }
+                            }
+                            if (entry.size > 0) tar.skipEntry(entry, buf);
                         } else if (entry.type == TarEntry.TYPE_FILE) {
                             File parent = dst.getParentFile();
                             if (parent != null && !parent.exists()) parent.mkdirs();
@@ -661,6 +686,7 @@ final class SystemBackup {
 
     static final class TarEntry {
         static final byte TYPE_FILE = '0';
+        static final byte TYPE_HARDLINK = '1';
         static final byte TYPE_SYMLINK = '2';
         static final byte TYPE_DIR = '5';
         static final byte TYPE_PAX = 'x';
