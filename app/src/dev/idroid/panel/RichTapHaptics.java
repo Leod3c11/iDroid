@@ -49,9 +49,18 @@ final class RichTapHaptics extends Haptics {
             int major = (int) player.getMethod("getMajorVersion").invoke(null);
             return major >= HE_1_MIN_MAJOR && major <= 0xff;
         } catch (NoSuchMethodException e) {
-            // Xiaomi's MiHaptic player exposes a string instead. HE 1 was verified on 2.0.
-            return "Xiaomi".equalsIgnoreCase(Build.MANUFACTURER)
-                    && "2.0".equals(player.getMethod("getVersion").invoke(null));
+            // Xiaomi's MiHaptic player exposes a string instead (e.g. "2.0" or newer on HyperOS).
+            if (!"Xiaomi".equalsIgnoreCase(Build.MANUFACTURER)) return false;
+            Object ver = player.getMethod("getVersion").invoke(null);
+            if (!(ver instanceof String)) return false;
+            String s = ((String) ver).trim();
+            int dot = s.indexOf('.');
+            try {
+                int major = Integer.parseInt(dot > 0 ? s.substring(0, dot) : s);
+                return major >= 2;
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
         }
     }
 
