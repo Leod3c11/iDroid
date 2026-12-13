@@ -3508,6 +3508,7 @@ int main(int argc, char** argv) {
   const char* relay = nullptr;
   const char* driver = nullptr;
   bool driver_direct = false;
+  bool display_cpu_write = false;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
@@ -3539,6 +3540,8 @@ int main(int argc, char** argv) {
       driver = argv[++arg];
     } else if (!strcmp(argv[arg], "--driver-direct")) {
       driver_direct = true;
+    } else if (!strcmp(argv[arg], "--display-cpu-write")) {
+      display_cpu_write = true;
     } else if (!strcmp(argv[arg], "--no-batch")) {
       g_batch = false;
     } else if (!strcmp(argv[arg], "--no-frame-hint")) {
@@ -3549,7 +3552,7 @@ int main(int argc, char** argv) {
   }
   if (argc - arg != 1) {
     fprintf(stderr,
-            "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
+            "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--display-cpu-write] [--surface-ram MiB] [--no-batch]\n"
             "                [--no-frame-hint] [--driver PATH] [--driver-direct] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
@@ -3567,7 +3570,8 @@ int main(int argc, char** argv) {
             "                   program, or a full .so path) via libidroid_vulkan.so\n"
             "  --driver-direct  load the custom driver directly as a Vulkan ICD (bypassing libadrenotools)\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
-            "                   command that runs the display link's relay as the app's user\n");
+            "                   command that runs the display link's relay as the app's user\n"
+            "  --display-cpu-write  request CPU-write-capable Android display buffers from the allocator\n");
     return 2;
   }
   const char* path = argv[arg];
@@ -3604,7 +3608,7 @@ int main(int argc, char** argv) {
   static DisplayOut display(say);
   const char* env_direct = getenv("IDROID_VULKAN_DIRECT");
   const bool direct_wsi = driver_direct || (env_direct && env_direct[0] && strcmp(env_direct, "0") != 0);
-  if (relay && !display.start(mode_width, mode_height, relay, direct_wsi)) relay = nullptr;
+  if (relay && !display.start(mode_width, mode_height, relay, direct_wsi || display_cpu_write)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
   started.store(true);
   std::thread([dump_set] {

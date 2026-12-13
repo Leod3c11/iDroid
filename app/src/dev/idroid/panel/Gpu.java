@@ -193,6 +193,18 @@ final class Gpu {
         return false;
     }
 
+    /**
+     * MediaTek MT6899's Mali-G720 Android 17 gralloc buffers fail PanVK's
+     * AHardwareBuffer import in the default display queue. Ask the allocator for
+     * CPU-write-capable buffers on this exact platform; other Mali devices keep the
+     * zero-copy allocation policy they already use.
+     */
+    private static boolean needsPanvkCpuWriteDisplay() {
+        if (Build.VERSION.SDK_INT < 37 || !isMaliDevice()) return false;
+        String soc = Build.SOC_MODEL == null ? "" : Build.SOC_MODEL.toLowerCase(Locale.ROOT);
+        return soc.contains("mt6899");
+    }
+
     static boolean hasHost(Context c) {
         return new File(c.getApplicationInfo().nativeLibraryDir, HOST).exists();
     }
@@ -378,6 +390,8 @@ final class Gpu {
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
                 cmd.addAll(driverArgs(c, attempt));
+                if (attempt.choice == DriverChoice.PANVK && needsPanvkCpuWriteDisplay())
+                    cmd.add("--display-cpu-write");
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 if (device == Device.MAC) {
