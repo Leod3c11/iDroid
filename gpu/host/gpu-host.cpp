@@ -59,6 +59,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/syscall.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <unwind.h>
 
@@ -160,6 +161,135 @@ void install() {
   sigaction(kSignal, &sa, nullptr);
 }
 }  // namespace threads
+
+// Async-signal-safe crash logger: writes signal, fault address, thread name/tid, and aarch64
+// PC/LR/SP (with module+offset via dladdr) to stderr (gpu-host.log) before re-raising.
+namespace crash {
+alignas(16) uint8_t alt_stack[65536];
+std::atomic<bool> in_crash{false};
+
+void write_str(const char* s) {
+  if (!s) return;
+  size_t len = 0;
+  while (s[len]) ++len;
+  if (len) (void)!write(STDERR_FILENO, s, len);
+}
+
+void write_hex(uintptr_t v) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  char buf[2 + sizeof(uintptr_t) * 2];
+  int i = static_cast<int>(sizeof buf);
+  if (v == 0) {
+    buf[--i] = '0';
+  } else {
+    while (v) {
+      buf[--i] = kHex[v & 0xf];
+      v >>= 4;
+    }
+  }
+  buf[--i] = 'x';
+  buf[--i] = '0';
+  (void)!write(STDERR_FILENO, buf + i, sizeof(buf) - static_cast<size_t>(i));
+}
+
+void write_dec(long v) {
+  char buf[24];
+  int i = static_cast<int>(sizeof buf);
+  bool neg = v < 0;
+  unsigned long u = neg ? (0ul - static_cast<unsigned long>(v)) : static_cast<unsigned long>(v);
+  if (u == 0) {
+    buf[--i] = '0';
+  } else {
+    while (u) {
+      buf[--i] = static_cast<char>('0' + (u % 10));
+      u /= 10;
+    }
+  }
+  if (neg) buf[--i] = '-';
+  (void)!write(STDERR_FILENO, buf + i, sizeof(buf) - static_cast<size_t>(i));
+}
+
+const char* sig_name(int sig) {
+  switch (sig) {
+    case SIGSEGV: return "SIGSEGV";
+    case SIGBUS: return "SIGBUS";
+    case SIGABRT: return "SIGABRT";
+    case SIGILL: return "SIGILL";
+    case SIGFPE: return "SIGFPE";
+    default: return "SIGNAL";
+  }
+}
+
+void write_sym(const char* label, uintptr_t addr) {
+  write_str(label);
+  write_hex(addr);
+  if (addr) {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void*>(addr), &info) && info.dli_fname) {
+      const char* base = info.dli_fname;
+      for (const char* p = info.dli_fname; *p; ++p)
+        if (*p == '/') base = p + 1;
+      write_str(" (");
+      write_str(base);
+      write_str("+");
+      write_hex(addr - reinterpret_cast<uintptr_t>(info.dli_fbase));
+      if (info.dli_sname) {
+        write_str(" ");
+        write_str(info.dli_sname);
+      }
+      write_str(")");
+    }
+  }
+}
+
+void on_fatal(int sig, siginfo_t* info, void* ctx) {
+  if (!in_crash.exchange(true)) {
+    char name[16] = {};
+    prctl(PR_GET_NAME, name, 0, 0, 0);
+    name[15] = 0;
+    write_str("\ngpu-host: FATAL ");
+    write_str(sig_name(sig));
+    write_str(" (sig=");
+    write_dec(sig);
+    write_str(", code=");
+    write_dec(info ? info->si_code : 0);
+    write_str(", addr=");
+    write_hex(info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0);
+    write_str(") tid=");
+    write_dec(static_cast<long>(syscall(SYS_gettid)));
+    write_str(" (");
+    write_str(name[0] ? name : "?");
+    write_str(")");
+#if defined(__aarch64__)
+    if (ctx) {
+      const auto* uc = static_cast<const ucontext_t*>(ctx);
+      write_sym(" pc=", static_cast<uintptr_t>(uc->uc_mcontext.pc));
+      write_sym(" lr=", static_cast<uintptr_t>(uc->uc_mcontext.regs[30]));
+      write_str(" sp=");
+      write_hex(static_cast<uintptr_t>(uc->uc_mcontext.sp));
+    }
+#else
+    (void)ctx;
+#endif
+    write_str("\n");
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+void install() {
+  stack_t ss{};
+  ss.ss_sp = alt_stack;
+  ss.ss_size = sizeof alt_stack;
+  ss.ss_flags = 0;
+  sigaltstack(&ss, nullptr);
+  struct sigaction sa {};
+  sa.sa_sigaction = on_fatal;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+  sigemptyset(&sa.sa_mask);
+  for (int sig : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE}) sigaction(sig, &sa, nullptr);
+}
+}  // namespace crash
 
 namespace {
 
@@ -3319,14 +3449,15 @@ static void exit_on_sigterm() {
   }).detach();
 }
 
-// --driver DIR: Vulkan through the driver in DIR (libvulkan_freedreno.so, Mesa's Turnip) in
-// place of the device's own, where that is below metal2vulkan's floor. libidroid_vulkan.so
-// beside this program (vulkan_shim.c) is then the Vulkan loader the library opens: its soname is
-// libvulkan.so.1, the first name metal2vulkan's runtime opens, so loaded here first it is the
-// one the library finds; it opens the system's loader through libadrenotools, which has that
-// loader take the driver in DIR. The library's compile helpers, processes of their own that
-// open a device too, preload it (LD_PRELOAD), so they compile with the same driver.
-static bool use_driver(const char* dir) {
+// --driver PATH: Vulkan through the driver at PATH (a directory holding libvulkan_freedreno.so,
+// a bare .so filename beside this program such as libvulkan_panfrost.so, or a full .so path) in
+// place of the device's own. libidroid_vulkan.so beside this program (vulkan_shim.c) is then the
+// Vulkan loader the library opens: its soname is libvulkan.so.1, the first name metal2vulkan's
+// runtime opens, so loaded here first it is the one the library finds; it opens the driver via
+// libadrenotools (zero-copy Android swapchain) or directly as a Vulkan ICD (--driver-direct).
+// The library's compile helpers, processes of their own that open a device too, preload it
+// (LD_PRELOAD), so they compile with the same driver.
+static bool use_driver(const char* path, bool direct) {
   char exe[4096];
   ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
   if (n <= 0) return false;
@@ -3335,24 +3466,48 @@ static bool use_driver(const char* dir) {
   if (!slash) return false;
   std::string here(exe, slash - exe + 1);
   std::string shim = here + "libidroid_vulkan.so";
-  std::string driver(dir);
-  if (driver.empty() || driver.back() != '/') driver += '/';
-  setenv("IDROID_VULKAN_DRIVER_DIR", driver.c_str(), 1);
+
+  std::string input(path ? path : "");
+  std::string dir;
+  std::string name = "libvulkan_freedreno.so";
+  struct stat st {};
+  const bool is_dir = (stat(input.c_str(), &st) == 0 && S_ISDIR(st.st_mode));
+  const bool ends_so = input.size() >= 3 && input.compare(input.size() - 3, 3, ".so") == 0;
+  if (!is_dir && ((stat(input.c_str(), &st) == 0 && S_ISREG(st.st_mode)) || ends_so)) {
+    const size_t sep = input.rfind('/');
+    if (sep == std::string::npos) {
+      dir = here;
+      name = input;
+    } else {
+      dir = input.substr(0, sep + 1);
+      name = input.substr(sep + 1);
+    }
+  } else {
+    dir = input;
+    if (dir.empty() || dir.back() != '/') dir += '/';
+  }
+  setenv("IDROID_VULKAN_DRIVER_DIR", dir.c_str(), 1);
+  setenv("IDROID_VULKAN_DRIVER_NAME", name.c_str(), 1);
   setenv("IDROID_VULKAN_HOOK_DIR", here.c_str(), 1);
+  setenv("IDROID_VULKAN_STRICT", "1", 1);
+  if (direct) setenv("IDROID_VULKAN_DIRECT", "1", 1);
   setenv("LD_PRELOAD", shim.c_str(), 1);
   if (!dlopen(shim.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
     fprintf(stderr, "gpu-host: --driver: %s\n", dlerror());
     return false;
   }
-  fprintf(stderr, "gpu-host: Vulkan through the driver in %s\n", driver.c_str());
+  fprintf(stderr, "gpu-host: Vulkan through %s%s (%s)\n", dir.c_str(), name.c_str(),
+          direct ? "direct ICD" : "adrenotools/auto");
   return true;
 }
 
 int main(int argc, char** argv) {
   exit_on_sigterm();
+  crash::install();
   int arg = 1;
   const char* relay = nullptr;
   const char* driver = nullptr;
+  bool driver_direct = false;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
@@ -3382,6 +3537,8 @@ int main(int argc, char** argv) {
       free(pair);
     } else if (!strcmp(argv[arg], "--driver") && arg + 1 < argc) {
       driver = argv[++arg];
+    } else if (!strcmp(argv[arg], "--driver-direct")) {
+      driver_direct = true;
     } else if (!strcmp(argv[arg], "--no-batch")) {
       g_batch = false;
     } else if (!strcmp(argv[arg], "--no-frame-hint")) {
@@ -3393,7 +3550,7 @@ int main(int argc, char** argv) {
   if (argc - arg != 1) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
-            "                [--no-frame-hint] [--driver DIR] SOCKET\n"
+            "                [--no-frame-hint] [--driver PATH] [--driver-direct] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
@@ -3406,14 +3563,15 @@ int main(int argc, char** argv) {
             "  --no-batch       the bundle's creates and destroys one a call, not held and sent together\n"
             "  --no-frame-hint  no performance hint session of this process's threads, which each frame's\n"
             "                   time from its swap to the window's picture is reported to (frame_hint.hpp)\n"
-            "  --driver DIR     Vulkan through the driver in DIR (libvulkan_freedreno.so) in place of the\n"
-            "                   device's own, by libidroid_vulkan.so beside this program\n"
+            "  --driver PATH    Vulkan through the driver at PATH (a directory, a .so name beside this\n"
+            "                   program, or a full .so path) via libidroid_vulkan.so\n"
+            "  --driver-direct  load the custom driver directly as a Vulkan ICD (bypassing libadrenotools)\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
             "                   command that runs the display link's relay as the app's user\n");
     return 2;
   }
   const char* path = argv[arg];
-  if (driver && !use_driver(driver)) return 1;
+  if (driver && !use_driver(driver, driver_direct)) return 1;
   signal(SIGPIPE, SIG_IGN);
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
@@ -3444,7 +3602,9 @@ int main(int argc, char** argv) {
   threads::install();
   static Host host;
   static DisplayOut display(say);
-  if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
+  const char* env_direct = getenv("IDROID_VULKAN_DIRECT");
+  const bool direct_wsi = driver_direct || (env_direct && env_direct[0] && strcmp(env_direct, "0") != 0);
+  if (relay && !display.start(mode_width, mode_height, relay, direct_wsi)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
   started.store(true);
   std::thread([dump_set] {

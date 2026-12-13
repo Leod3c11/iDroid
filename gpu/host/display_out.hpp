@@ -40,8 +40,8 @@ class DisplayOut {
   // `say` writes a line of the host's log.
   explicit DisplayOut(void (*say)(const char* fmt, ...)) : say_(say) {}
 
-  bool start(uint32_t width, uint32_t height, const std::string& relay) {
-    width_ = width, height_ = height, relay_ = relay;
+  bool start(uint32_t width, uint32_t height, const std::string& relay, bool cpu_write = false) {
+    width_ = width, height_ = height, relay_ = relay, cpu_write_ = cpu_write;
     reader_ = make_reader(&window_);
     if (!reader_) return false;
     std::thread([this] {
@@ -73,7 +73,8 @@ class DisplayOut {
   static constexpr int32_t kImages = 8;
 
   AImageReader* make_reader(ANativeWindow** window) {
-    const uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+    uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+    if (cpu_write_) usage |= AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
     AImageReader* reader = nullptr;
     media_status_t result = AImageReader_newWithUsage(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
                                                       AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader);
@@ -322,6 +323,7 @@ class DisplayOut {
   void (*say_)(const char* fmt, ...);
   uint32_t width_ = 0, height_ = 0;
   std::string relay_;
+  bool cpu_write_ = false;
   ANativeWindow* window_ = nullptr;  // initial window, for graphics device creation only
 
   std::mutex lock_;  // all below

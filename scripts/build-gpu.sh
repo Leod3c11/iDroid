@@ -170,6 +170,44 @@ logged() {
     }
 }
 
+PANVK_TAG="panvk-kbase-v26.3.1"
+PANVK_ZIP="Mesa-PanVK-Android-v26.3.1-795ca7ff-adrenotools.zip"
+PANVK_URL="https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/${PANVK_TAG}/${PANVK_ZIP}"
+PANVK_ZIP_SHA256="7e2e9987bbebefb06f52b2570e61e6208503d4d3a10a395b97aea9b6e1fad9e4"
+PANVK_SO_SHA256="62c2b3f98ca987d5ab50b6f01e2d2c1c5b3ee995fe93666aa5da9415f65c3348"
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+fetch_panvk() {
+    local P=$GPU_OUT/panvk
+    mkdir -p "$P"
+    if [ ! -f "$P/$PANVK_ZIP" ] || [ "$(sha256_of "$P/$PANVK_ZIP")" != "$PANVK_ZIP_SHA256" ]; then
+        curl -fsSL --retry 3 -o "$P/$PANVK_ZIP.tmp" "$PANVK_URL"
+        local got
+        got=$(sha256_of "$P/$PANVK_ZIP.tmp")
+        if [ "$got" != "$PANVK_ZIP_SHA256" ]; then
+            rm -f "$P/$PANVK_ZIP.tmp"
+            echo "fetch_panvk: SHA-256 mismatch for $PANVK_ZIP: got $got, expected $PANVK_ZIP_SHA256" >&2
+            exit 1
+        fi
+        mv "$P/$PANVK_ZIP.tmp" "$P/$PANVK_ZIP"
+    fi
+    unzip -o -j -q "$P/$PANVK_ZIP" 'libvulkan_panfrost.so' -d "$P"
+    local so_got
+    so_got=$(sha256_of "$P/libvulkan_panfrost.so")
+    if [ "$so_got" != "$PANVK_SO_SHA256" ]; then
+        echo "fetch_panvk: SHA-256 mismatch for libvulkan_panfrost.so: got $so_got, expected $PANVK_SO_SHA256" >&2
+        exit 1
+    fi
+    cp "$P/libvulkan_panfrost.so" "$1/libvulkan_panfrost.so"
+}
+
 build_driver() {
     local D=$GPU_OUT/driver A=$GPU_OUT/adrenotools
     mkdir -p "$D"
@@ -198,6 +236,13 @@ build_driver() {
     else
         build_turnip "$D"
     fi
+    if [ "${PANVK:-}" = "0" ]; then
+        rm -f "$D/libvulkan_panfrost.so"
+    elif [ -n "${PANVK:-}" ]; then
+        cp "$PANVK" "$D/libvulkan_panfrost.so"
+    else
+        fetch_panvk "$D"
+    fi
     {
         if [ -n "${TURNIP:-}" ]; then
             echo "== Turnip (libvulkan_freedreno.so), built elsewhere"
@@ -206,6 +251,17 @@ build_driver() {
             echo "== Mesa $(cat "$GPU_SRC/mesa/VERSION" 2>/dev/null) (Turnip, libvulkan_freedreno.so)"
             cat "$GPU_SRC/mesa/docs/license.rst"; echo
             turnip_notices
+        fi
+        if [ -f "$D/libvulkan_panfrost.so" ]; then
+            echo "== Mesa PanVK (${PANVK_TAG}, libvulkan_panfrost.so)"
+            if [ -n "${PANVK_NOTICES:-}" ] && [ -s "${PANVK_NOTICES:-}" ]; then
+                cat "$PANVK_NOTICES"; echo
+            else
+                echo "Source: https://github.com/zenithblue-oss/panvk-kbase-android/releases/tag/${PANVK_TAG}"
+                echo "Mesa PanVK and Panfrost upstream sources are licensed under Mesa's upstream licenses (MIT/X11 and Khronos licenses; see Mesa license above)."
+                echo "panvk-kbase-android userspace kmod backend and packaging are MIT-licensed; Arm mali_kbase UAPI headers are GPL-2.0 WITH Linux-syscall-note."
+                echo
+            fi
         fi
         echo "== libadrenotools"; cat "$GPU_SRC/libadrenotools/LICENSE"; echo
         echo "== linkernsbypass (libadrenotools)"; cat "$GPU_SRC/libadrenotools/lib/linkernsbypass/LICENSE"; echo
