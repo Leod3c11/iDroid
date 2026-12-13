@@ -77,6 +77,7 @@ public final class MainActivity extends Activity {
         }
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
+        AndroidAppBridge.start(this);  // Android app shortcuts tapped on SpringBoard
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The whole screen, under the system bars and around a camera cutout, as the
         // phone's own panel goes around its.
@@ -119,6 +120,11 @@ public final class MainActivity extends Activity {
         if (hasWindowFocus()) GuestClipboard.onPanelFocus(this);
         Installer.handle(this, intent);
         handleQuickActions(intent);
+        if (intent != null && intent.hasCategory(android.content.Intent.CATEGORY_HOME)
+                && panel != null && panel.showsIos()) {
+            link.key(PanelLink.USAGE_HOME, true);
+            link.key(PanelLink.USAGE_HOME, false);
+        }
     }
 
     private void handleQuickActions(android.content.Intent intent) {
@@ -368,7 +374,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openCameraLink() {
-        if (camera != null) return;
+        if (camera != null || LauncherMode.isEnabled(this)) return;
         try { camera = new CameraLink(this); }
         catch (java.io.IOException e) { android.util.Log.w("iDroidCamera", "Cannot serve camera", e); }
     }

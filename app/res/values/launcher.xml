@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="launcher_section">SpringBoard Launcher</string>
+    <string name="launcher_mode">SpringBoard Launcher mode</string>
+    <string name="launcher_mode_on">Available as Android Home app; skips camera daemon to save RAM and GPU</string>
+    <string name="launcher_mode_off">Use iOS SpringBoard and widgets as your Android Home launcher</string>
+    <string name="launcher_set_home">Default Home app</string>
+    <string name="launcher_set_home_active">iDroid is your current Home app</string>
+    <string name="launcher_set_home_choose">Choose iDroid in Android Home settings</string>
+    <string name="launcher_apps">Android apps on Home Screen</string>
+    <string name="launcher_apps_detail">Add native Android app icons to the iOS SpringBoard</string>
+    <string name="launcher_apps_title">Add Android apps to iOS</string>
+    <string name="launcher_apps_search">Search Android apps…</string>
+    <string name="launcher_apps_loading">Loading installed apps…</string>
+    <string name="launcher_apps_empty">No launchable Android apps found.</string>
+    <string name="launcher_apps_install">Add selected</string>
+    <string name="launcher_apps_installed_tag">added</string>
+    <string name="launcher_apps_staging">Adding %1$d app(s) to iOS Home Screen…</string>
+    <string name="launcher_apps_failed">Could not stage Android app shortcuts.</string>
+    <string name="launcher_apps_unavailable">This build does not include the Android app bridge.</string>
+    <string name="launcher_settings_app">iDroid Settings</string>
+    <string name="launcher_footer">Daemon changes apply after restarting iOS. Keep “iDroid Settings” on your Home Screen to manage launcher options.</string>
+</resources>

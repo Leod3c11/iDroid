@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="launcher_section">SpringBoard Launcher</string>
+    <string name="launcher_mode">Modo SpringBoard Launcher</string>
+    <string name="launcher_mode_on">Disponível como tela inicial do Android; desativa o daemon da câmera para economizar RAM e GPU</string>
+    <string name="launcher_mode_off">Usar o SpringBoard e os widgets do iOS como tela inicial do Android</string>
+    <string name="launcher_set_home">App de tela inicial padrão</string>
+    <string name="launcher_set_home_active">O iDroid já é sua tela inicial padrão</string>
+    <string name="launcher_set_home_choose">Escolher o iDroid nas configurações de tela inicial do Android</string>
+    <string name="launcher_apps">Apps Android na Tela Inicial</string>
+    <string name="launcher_apps_detail">Adicionar ícones de apps Android no SpringBoard do iOS</string>
+    <string name="launcher_apps_title">Adicionar apps Android ao iOS</string>
+    <string name="launcher_apps_search">Buscar apps Android…</string>
+    <string name="launcher_apps_loading">Carregando apps instalados…</string>
+    <string name="launcher_apps_empty">Nenhum app Android encontrado.</string>
+    <string name="launcher_apps_install">Adicionar selecionados</string>
+    <string name="launcher_apps_installed_tag">adicionado</string>
+    <string name="launcher_apps_staging">Adicionando %1$d app(s) à Tela Inicial do iOS…</string>
+    <string name="launcher_apps_failed">Não foi possível adicionar os atalhos de apps Android.</string>
+    <string name="launcher_apps_unavailable">Esta compilação não inclui a ponte de apps Android.</string>
+    <string name="launcher_settings_app">Ajustes iDroid</string>
+    <string name="launcher_footer">A redução de daemons vale após reiniciar o iOS. Mantenha o ícone “Ajustes iDroid” na Tela Inicial para acessar estas opções.</string>
+</resources>

@@ -49,7 +49,7 @@ final class GuestFiles {
         shallowFramebuffer(root);
         timeZone(root);
         registry(c, root);
-        camera(c, root);
+        if (!LauncherMode.isEnabled(c)) camera(c, root);
     }
 
     private static void camera(Context c, File root) {
@@ -185,7 +185,10 @@ final class GuestFiles {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
                 return;
             }
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
+            java.util.List<String> cmd = new java.util.ArrayList<>(
+                    Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
+            if (LauncherMode.isEnabled(c)) cmd.add("-launcher");
+            Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();

@@ -360,7 +360,7 @@ final class Gpu {
         // creations a second, each a full translation in the host) is handled host-side,
         // where gpu-host caches refused pipeline creates instead of re-translating them.
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile())
+        if (!cameraProvider.isFile() || LauncherMode.isEnabled(c))
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         if (Device.current(c) != Device.MAC) {
             Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",

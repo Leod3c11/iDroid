@@ -47,6 +47,21 @@ public final class SettingsActivity extends Activity {
         diagnostics.resume();
     }
 
+    private boolean paused;
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (paused) {
+            paused = false;
+            if (body != null && page == Page.MAIN) render();
+        }
+    }
+
+    @Override protected void onPause() {
+        paused = true;
+        super.onPause();
+    }
+
     @Override protected void onStop() {
         diagnostics.pause();
         super.onStop();
@@ -224,6 +239,25 @@ public final class SettingsActivity extends Activity {
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
         if (Device.current(this) == Device.PHONE) {
+            LinearLayout launcher = group(getString(R.string.launcher_section));
+            boolean launcherOn = LauncherMode.isEnabled(this);
+            ui.switchRow(launcher, getString(R.string.launcher_mode),
+                    getString(launcherOn ? R.string.launcher_mode_on : R.string.launcher_mode_off), launcherOn,
+                    (button, checked) -> {
+                        LauncherMode.setEnabled(this, checked);
+                        if (checked) AndroidAppBridge.ensureSettingsShortcut(this);
+                        button.post(this::render);
+                    });
+            if (launcherOn) {
+                boolean isDefault = LauncherMode.isDefaultHome(this);
+                row(launcher, getString(R.string.launcher_set_home),
+                        getString(isDefault ? R.string.launcher_set_home_active : R.string.launcher_set_home_choose),
+                        v -> LauncherMode.openHomeSettings(this));
+            }
+            row(launcher, getString(R.string.launcher_apps), getString(R.string.launcher_apps_detail),
+                    v -> AndroidAppBridge.showPicker(this));
+            ui.footer(launcher, getString(R.string.launcher_footer));
+
             // The features of the running iOS, apart from how it is shown.
             LinearLayout guest = group(null);
             row(guest, getString(R.string.nav_title), getString(R.string.nav_detail), v -> {

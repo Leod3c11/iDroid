@@ -222,7 +222,7 @@ final class Installer {
     }
 
     /** A byte into the daemon's FIFO; nothing if nobody reads it (iOS not running yet). */
-    private static void wake(File fifo) {
+    static void wake(File fifo) {
         signal(fifo, (byte)'\n');
     }
 
