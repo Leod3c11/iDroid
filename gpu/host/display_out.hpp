@@ -44,6 +44,7 @@ class DisplayOut {
     width_ = width, height_ = height, relay_ = relay, cpu_write_ = cpu_write;
     reader_ = make_reader(&window_);
     if (!reader_) return false;
+    say_("the display: AImageReader CPU-write usage %s", cpu_write_ ? "enabled" : "disabled");
     std::thread([this] {
       prctl(PR_SET_NAME, "gpu-display", 0, 0, 0);
       link_loop();
