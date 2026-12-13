@@ -22,3 +22,12 @@ cp guest/clipboard/Info.plist "$app/"
 xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O1 -Wall -fobjc-arc \
   -framework Foundation -framework UIKit guest/clipboard/main.m -o "$app/Clip"
 codesign -f -s - "$app"
+
+# Minimal UIKit stub reused for Android app shortcuts on the iOS Home Screen.
+# Left unsigned with header padding so idroid-installd ad-hoc signs each bundle with its own ID.
+mkdir -p "$O/androidbridge"
+xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -O1 -Wall -fobjc-arc \
+  -Wl,-no_adhoc_codesign -Wl,-headerpad,0x40 \
+  -framework Foundation -framework UIKit guest/androidbridge/main.m -o "$O/androidbridge/AndroidBridge"
+codesign --remove-signature "$O/androidbridge/AndroidBridge" 2>/dev/null || true
+ls -l "$O/androidbridge/AndroidBridge"

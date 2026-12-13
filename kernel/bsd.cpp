@@ -253,6 +253,21 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
       return Sys::fail(d::EACCES_);
     return host(open(fifo, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (lflags & O_NONBLOCK)));
   }
+  // Guest AndroidBridge apps write a package name line so the Android host launches the native app.
+  // Keep the FIFO outside the mounted root alongside quick-actions.fifo.
+  if (!strcmp(host_path, "/dev/idroid-android-launch")) {
+    const char* slash = strrchr(g_exe_path, '/');
+    if (!slash || strcmp(slash + 1, "AndroidBridge") != 0 || (lflags & O_ACCMODE) != O_WRONLY)
+      return Sys::fail(d::EACCES_);
+    char fifo[path::kMax];
+    if (snprintf(fifo, sizeof fifo, "%s/../android-launch.fifo", path::root()) >= static_cast<int>(sizeof fifo))
+      return Sys::fail(d::ENAMETOOLONG_);
+    if (mkfifo(fifo, 0600) != 0 && errno != EEXIST) return Sys::fail(d::err(errno));
+    struct stat st;
+    if (lstat(fifo, &st) != 0 || !S_ISFIFO(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0077))
+      return Sys::fail(d::EACCES_);
+    return host(open(fifo, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | (lflags & O_NONBLOCK)));
+  }
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
   if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
