@@ -69,6 +69,12 @@
     <string name="settings_style_auto">Automatic</string>
     <string name="settings_style_dark">Liquid Dark</string>
     <string name="settings_style_light">Frosted Light</string>
+    <string name="settings_icon_theme">Unified Icon Theme</string>
+    <string name="settings_icon_style">Icon Style</string>
+    <string name="settings_icon_default">Default</string>
+    <string name="settings_icon_dark">Dark</string>
+    <string name="settings_icon_clear">Clear Glass</string>
+    <string name="settings_icon_tinted">Tinted</string>
     <string name="settings_wallpaper_theme">Wallpaper</string>
     <string name="settings_wp_midnight">Midnight Silk</string>
     <string name="settings_wp_ocean">Deep Ocean</string>

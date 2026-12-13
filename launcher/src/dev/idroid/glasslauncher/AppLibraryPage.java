@@ -46,13 +46,23 @@ final class AppLibraryPage {
         int side = theme.dp(20);
         body.setPadding(side, topInset + theme.dp(14), side, bottomInset + theme.dp(28));
 
-        // Full-width centered frosted search pill matching reference screenshot 3.
-        TextView searchPill = new TextView(c);
-        searchPill.setText("🔍  " + c.getString(R.string.library_title));
-        searchPill.setTextSize(17);
-        searchPill.setTextColor(0xD8FFFFFF);
+        // Full-width centered frosted search pill matching reference screenshot 3 (vector search glyph).
+        LinearLayout searchPill = new LinearLayout(c);
+        searchPill.setOrientation(LinearLayout.HORIZONTAL);
         searchPill.setGravity(Gravity.CENTER);
         searchPill.setBackground(theme.pillDrawable(searchPill));
+        ImageView mag = new ImageView(c);
+        int magPx = theme.dp(17);
+        mag.setImageDrawable(GlassGlyphs.icon(GlassGlyphs.Glyph.SEARCH, 0xCCFFFFFF, magPx));
+        searchPill.addView(mag, new LinearLayout.LayoutParams(magPx, magPx));
+        TextView searchLabel = new TextView(c);
+        searchLabel.setText(R.string.library_title);
+        searchLabel.setTextSize(17);
+        searchLabel.setTextColor(0xD8FFFFFF);
+        LinearLayout.LayoutParams sllp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sllp.leftMargin = theme.dp(8);
+        searchPill.addView(searchLabel, sllp);
         GlassTheme.attachSpringFeedback(searchPill);
         searchPill.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -178,7 +188,7 @@ final class AppLibraryPage {
         ImageView iv = new ImageView(c);
         iv.setLayoutParams(new LinearLayout.LayoutParams(sizePx, sizePx));
         if (item != null) {
-            iv.setImageBitmap(theme.renderSquircleIcon(item.id(), item.loadDrawable(pm), sizePx));
+            iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), sizePx));
             GlassTheme.attachSpringFeedback(iv);
             iv.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -216,7 +226,7 @@ final class AppLibraryPage {
                 if (col == 1) lp.leftMargin = gap;
                 if (idx < sub.size()) {
                     AppCatalog.AppItem item = sub.get(idx);
-                    iv.setImageBitmap(theme.renderSquircleIcon(item.id(), item.loadDrawable(pm), mini));
+                    iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), mini));
                 }
                 row.addView(iv, lp);
             }

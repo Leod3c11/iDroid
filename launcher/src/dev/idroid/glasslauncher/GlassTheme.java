@@ -53,15 +53,21 @@ final class GlassTheme {
     final int scrimColor;
     final int screenW;
     final int screenH;
+    final boolean iconThemeEnabled;
+    final int iconStyle;
+    final int iconTint;
 
     private final float density;
     private static final LruCache<String, Bitmap> ICON_CACHE = new LruCache<>(320);
 
-    GlassTheme(Context c, int styleMode) {
+    GlassTheme(Context c, int styleMode, boolean iconThemeEnabled, int iconStyle, int iconTint) {
         DisplayMetrics dm = c.getResources().getDisplayMetrics();
         this.density = dm.density;
         this.screenW = dm.widthPixels;
         this.screenH = dm.heightPixels;
+        this.iconThemeEnabled = iconThemeEnabled;
+        this.iconStyle = iconStyle;
+        this.iconTint = iconTint;
         if (styleMode == STYLE_DARK) {
             this.dark = true;
         } else if (styleMode == STYLE_LIGHT) {
@@ -133,55 +139,31 @@ final class GlassTheme {
         ICON_CACHE.evictAll();
     }
 
-    Bitmap renderSquircleIcon(String key, Drawable raw, int sizePx) {
-        String cacheKey = key + "@" + sizePx;
+    Bitmap renderThemedIcon(AppCatalog.AppItem item, Drawable raw, int sizePx) {
+        GlassIconPack.Role role = iconThemeEnabled
+                ? GlassIconPack.detectRole(item.pkg, item.labelLower)
+                : GlassIconPack.Role.NONE;
+        if (GlassIconPack.VIRTUAL_SETTINGS_PKG.equals(item.pkg)) role = GlassIconPack.Role.SETTINGS;
+        if (GlassIconPack.isLiveIcon(role)) {
+            return GlassIconPack.render(item.pkg, item.labelLower, raw, sizePx,
+                    iconThemeEnabled, iconStyle, iconTint);
+        }
+        String cacheKey = item.id() + "@" + sizePx + ":" + iconThemeEnabled + ":" + iconStyle + ":" + iconTint;
         Bitmap cached = ICON_CACHE.get(cacheKey);
         if (cached != null && !cached.isRecycled()) return cached;
+        Bitmap rendered = GlassIconPack.render(item.pkg, item.labelLower, raw, sizePx,
+                iconThemeEnabled, iconStyle, iconTint);
+        ICON_CACHE.put(cacheKey, rendered);
+        return rendered;
+    }
 
-        Bitmap src = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
-        Canvas sc = new Canvas(src);
-        sc.drawColor(Color.WHITE);
-        if (raw != null) {
-            if (Build.VERSION.SDK_INT >= 26 && raw instanceof AdaptiveIconDrawable) {
-                AdaptiveIconDrawable adaptive = (AdaptiveIconDrawable) raw;
-                int bleed = sizePx / 4;
-                Drawable bg = adaptive.getBackground();
-                if (bg != null) {
-                    bg.setBounds(-bleed, -bleed, sizePx + bleed, sizePx + bleed);
-                    bg.draw(sc);
-                }
-                Drawable fg = adaptive.getForeground();
-                if (fg != null) {
-                    fg.setBounds(-bleed, -bleed, sizePx + bleed, sizePx + bleed);
-                    fg.draw(sc);
-                }
-            } else {
-                int inset = Math.max(1, sizePx / 20);
-                raw.setBounds(inset, inset, sizePx - inset, sizePx - inset);
-                raw.draw(sc);
-            }
-        }
-
-        Bitmap out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
-        Canvas oc = new Canvas(out);
-        Path squircle = buildSquirclePath(sizePx, sizePx);
-
-        Paint imgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        imgPaint.setShader(new BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-        oc.drawPath(squircle, imgPaint);
-
-        // Crisp subtle liquid-glass specular bevel around the squircle edge.
-        Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
-        rim.setStyle(Paint.Style.STROKE);
-        rim.setStrokeWidth(Math.max(1.2f, sizePx * 0.017f));
-        rim.setShader(new LinearGradient(0, 0, sizePx * 0.3f, sizePx,
-                new int[] {0x66FFFFFF, 0x10FFFFFF, 0x2AFFFFFF},
-                new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-        oc.drawPath(squircle, rim);
-
-        src.recycle();
-        ICON_CACHE.put(cacheKey, out);
-        return out;
+    Bitmap renderSquircleIcon(String key, Drawable raw, int sizePx) {
+        String cacheKey = key + "@" + sizePx + ":" + iconStyle + ":" + iconTint;
+        Bitmap cached = ICON_CACHE.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) return cached;
+        Bitmap rendered = GlassIconPack.render(key, "", raw, sizePx, false, iconStyle, iconTint);
+        ICON_CACHE.put(cacheKey, rendered);
+        return rendered;
     }
 
     /** Continuous squircle (superellipse n=4.7) with organic continuous corner curvature. */
@@ -257,7 +239,7 @@ final class GlassTheme {
         protected void onBoundsChange(Rect b) {
             super.onBoundsChange(b);
             rect.set(b);
-            float stroke = Math.max(1.4f, theme.dpf(0.95f));
+            float stroke = Math.max(1.5f, theme.dpf(1.0f));
             rimPaint.setStrokeWidth(stroke);
             strokeRect.set(b.left + stroke * 0.5f, b.top + stroke * 0.5f,
                     b.right - stroke * 0.5f, b.bottom - stroke * 0.5f);
@@ -265,64 +247,65 @@ final class GlassTheme {
             switch (kind) {
                 case DOCK:
                     tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0x302A3044 : 0x62FFFFFF,
-                            theme.dark ? 0x3C181C2A : 0x48E2E8F0, Shader.TileMode.CLAMP));
+                            theme.dark ? 0x22262E44 : 0x52FFFFFF,
+                            theme.dark ? 0x2C161A28 : 0x3CE2E8F0, Shader.TileMode.CLAMP));
                     sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x2EFFFFFF, 0x04FFFFFF, 0x16FFFFFF},
+                            new int[] {0x2EFFFFFF, 0x04FFFFFF, 0x1AFFFFFF},
                             new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
                     rimPaint.setShader(new LinearGradient(b.left, b.top, b.right * 0.15f, b.bottom,
-                            new int[] {0x88FFFFFF, 0x24FFFFFF, 0x60FFFFFF},
+                            new int[] {0x9CFFFFFF, 0x28FFFFFF, 0x72FFFFFF},
                             new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
                     break;
                 case PILL:
                     tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0x42283044 : 0x68FFFFFF,
-                            theme.dark ? 0x4E1B2030 : 0x52DCE4F0, Shader.TileMode.CLAMP));
+                            theme.dark ? 0x30262E44 : 0x5AFFFFFF,
+                            theme.dark ? 0x3A191F30 : 0x46DCE4F0, Shader.TileMode.CLAMP));
                     sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            0x28FFFFFF, 0x06FFFFFF, Shader.TileMode.CLAMP));
+                            0x26FFFFFF, 0x06FFFFFF, Shader.TileMode.CLAMP));
                     rimPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x84FFFFFF, 0x2CFFFFFF, 0x5AFFFFFF},
+                            new int[] {0x8CFFFFFF, 0x2AFFFFFF, 0x64FFFFFF},
                             new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
                     break;
                 case DARK_WIDGET:
                     tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            0xD8202226, 0xE8121316, Shader.TileMode.CLAMP));
+                            0xDC1F2024, 0xEA121316, Shader.TileMode.CLAMP));
                     sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.top + b.height() * 0.45f,
                             0x18FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
                     rimPaint.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
-                            new int[] {0x54FFFFFF, 0x18FFFFFF, 0x34FFFFFF},
+                            new int[] {0x5AFFFFFF, 0x1AFFFFFF, 0x3AFFFFFF},
                             new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
                     break;
                 case WEATHER_WIDGET:
                     tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            0xE24C86C0, 0xEE3C6FA6, Shader.TileMode.CLAMP));
+                            0xE84C86C0, 0xF03C6FA6, Shader.TileMode.CLAMP));
                     sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x26FFFFFF, 0x04FFFFFF, 0x20BAE6FD},
+                            new int[] {0x26FFFFFF, 0x04FFFFFF, 0x22BAE6FD},
                             new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
                     rimPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x78E0F2FE, 0x22FFFFFF, 0x68BAE6FD},
+                            new int[] {0x82E0F2FE, 0x24FFFFFF, 0x72BAE6FD},
                             new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
                     break;
                 case MODAL:
                     tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0xC61D2232 : 0xD2F4F7FC,
-                            theme.dark ? 0xD8131722 : 0xC4E5ECF6, Shader.TileMode.CLAMP));
+                            theme.dark ? 0xB81E2434 : 0xCCF4F7FC,
+                            theme.dark ? 0xCC131722 : 0xBBE5ECF6, Shader.TileMode.CLAMP));
                     sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.top + b.height() * 0.4f,
                             0x26FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
                     rimPaint.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
-                            new int[] {0x7AFFFFFF, 0x22FFFFFF, 0x4EFFFFFF},
+                            new int[] {0x82FFFFFF, 0x24FFFFFF, 0x56FFFFFF},
                             new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
                     break;
                 case FROSTED_CARD:
                 default:
+                    // Lighter translucent veil so blurred wallpaper tones show vibrantly inside App Library cards.
                     tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0x46283046 : 0x62FFFFFF,
-                            theme.dark ? 0x58191F30 : 0x4CE2E8F0, Shader.TileMode.CLAMP));
+                            theme.dark ? 0x2C28324A : 0x52FFFFFF,
+                            theme.dark ? 0x381A2032 : 0x3EE2E8F0, Shader.TileMode.CLAMP));
                     sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x26FFFFFF, 0x04FFFFFF, 0x14FFFFFF},
+                            new int[] {0x28FFFFFF, 0x04FFFFFF, 0x16FFFFFF},
                             new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
                     rimPaint.setShader(new LinearGradient(b.left, b.top, b.right * 0.4f, b.bottom,
-                            new int[] {0x78FFFFFF, 0x24FFFFFF, 0x52FFFFFF},
+                            new int[] {0x88FFFFFF, 0x26FFFFFF, 0x5EFFFFFF},
                             new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
                     break;
             }

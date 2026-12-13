@@ -397,25 +397,25 @@ final class GlassWidgets {
             LayoutParams crlp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
             crlp.topMargin = theme.dp(12);
 
-            View torchBtn = controlChip(c, theme, "🔦", c.getString(R.string.widget_torch), null);
+            View torchBtn = controlChip(c, theme, GlassGlyphs.Glyph.TORCH, c.getString(R.string.widget_torch), null);
             torchBtn.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 toggleTorch(c, v, theme);
             });
             ctrlRow.addView(torchBtn, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
-            ctrlRow.addView(controlChip(c, theme, "📶", c.getString(R.string.widget_wifi), v -> {
+            ctrlRow.addView(controlChip(c, theme, GlassGlyphs.Glyph.WIFI, c.getString(R.string.widget_wifi), v -> {
                 Intent i = Build.VERSION.SDK_INT >= 29
                         ? new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
                         : new Intent(Settings.ACTION_WIFI_SETTINGS);
                 safeStart(c, i);
             }), new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
-            ctrlRow.addView(controlChip(c, theme, "ᛒ", c.getString(R.string.widget_bt),
+            ctrlRow.addView(controlChip(c, theme, GlassGlyphs.Glyph.BLUETOOTH, c.getString(R.string.widget_bt),
                     v -> safeStart(c, new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))),
                     new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
-            ctrlRow.addView(controlChip(c, theme, "⚙", c.getString(R.string.widget_settings),
+            ctrlRow.addView(controlChip(c, theme, GlassGlyphs.Glyph.SETTINGS, c.getString(R.string.widget_settings),
                     v -> safeStart(c, new Intent(c, GlassSettingsActivity.class))),
                     new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
             addView(ctrlRow, crlp);
@@ -534,22 +534,23 @@ final class GlassWidgets {
             addView(div, lp);
         }
 
-        private View controlChip(Context c, GlassTheme theme, String glyph, String label,
+        private View controlChip(Context c, GlassTheme theme, GlassGlyphs.Glyph glyph, String label,
                                  OnClickListener click) {
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(VERTICAL);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
 
-            TextView badge = new TextView(c);
-            badge.setText(glyph);
-            badge.setTextSize(19);
-            badge.setTextColor(0xFFFFFFFF);
-            badge.setGravity(Gravity.CENTER);
+            android.widget.FrameLayout badge = new android.widget.FrameLayout(c);
             GradientDrawable bg = new GradientDrawable();
             bg.setShape(GradientDrawable.OVAL);
             bg.setColor(0x28FFFFFF);
             bg.setStroke(theme.dp(0.8f), 0x38FFFFFF);
             badge.setBackground(bg);
+
+            android.widget.ImageView iv = new android.widget.ImageView(c);
+            int px = theme.dp(22);
+            iv.setImageDrawable(GlassGlyphs.icon(glyph, 0xF5FFFFFF, px));
+            badge.addView(iv, new android.widget.FrameLayout.LayoutParams(px, px, Gravity.CENTER));
             col.addView(badge, new LayoutParams(theme.dp(46), theme.dp(46)));
 
             TextView txt = new TextView(c);

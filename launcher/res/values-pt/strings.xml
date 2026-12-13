@@ -69,6 +69,12 @@
     <string name="settings_style_auto">Automático</string>
     <string name="settings_style_dark">Vidro Escuro</string>
     <string name="settings_style_light">Vidro Claro</string>
+    <string name="settings_icon_theme">Tema de Ícones Unificado</string>
+    <string name="settings_icon_style">Estilo dos Ícones</string>
+    <string name="settings_icon_default">Padrão</string>
+    <string name="settings_icon_dark">Escuro</string>
+    <string name="settings_icon_clear">Vidro Cristalino</string>
+    <string name="settings_icon_tinted">Tintado</string>
     <string name="settings_wallpaper_theme">Papel de Parede</string>
     <string name="settings_wp_midnight">Seda Noturna</string>
     <string name="settings_wp_ocean">Oceano Profundo</string>

@@ -132,6 +132,9 @@ final class AppCatalog {
     private static final String KEY_FOLDER_INIT = "folder_util_init";
     private static final String KEY_FOLDER_NAME = "folder_util_name";
     private static final String KEY_STYLE = "glass_style";
+    private static final String KEY_ICON_THEME = "icon_theme_pack";
+    private static final String KEY_ICON_STYLE = "icon_finish_style";
+    private static final String KEY_ICON_TINT = "icon_tint_color";
     private static final String KEY_WALLPAPER = "wallpaper_preset";
     private static final String KEY_COLS = "grid_cols";
     private static final String KEY_LABELS = "show_labels";
@@ -238,17 +241,33 @@ final class AppCatalog {
 
         List<AppItem> folderList = new ArrayList<>();
         List<HomeEntry> out = new ArrayList<>();
+        // Prioritize themed core apps on Page 1 so the first Home screen looks cohesive immediately.
+        List<AppItem> priority = new ArrayList<>();
+        List<AppItem> rest = new ArrayList<>();
         for (AppItem item : allApps) {
             if (dockPkgs.contains(item.pkg) || hidden.contains(item.pkg)) continue;
             if (inFolder.contains(item.pkg)) {
                 folderList.add(item);
+                continue;
+            }
+            GlassIconPack.Role r = GlassIconPack.detectRole(item.pkg, item.labelLower);
+            if (r != GlassIconPack.Role.NONE && r != GlassIconPack.Role.SETTINGS) {
+                priority.add(item);
             } else {
-                out.add(HomeEntry.ofApp(item));
+                rest.add(item);
             }
         }
+        for (AppItem item : priority) out.add(HomeEntry.ofApp(item));
+        // Always include the built-in Glass Settings icon on Page 1 (matching screenshot 1 -> screenshot 5).
+        AppItem glassSettings = new AppItem(GlassIconPack.VIRTUAL_SETTINGS_PKG,
+                GlassSettingsActivity.class.getName(),
+                app.getString(R.string.settings_title), Category.UTILITIES);
+        int settingsPos = Math.min(out.size(), 14);
+        out.add(settingsPos, HomeEntry.ofApp(glassSettings));
+        for (AppItem item : rest) out.add(HomeEntry.ofApp(item));
+
         if (!folderList.isEmpty()) {
-            // Place the Utilities folder cleanly near the end of page 1 / start of page 2.
-            int pos = Math.min(out.size(), 15);
+            int pos = Math.min(out.size(), 26);
             out.add(pos, HomeEntry.ofFolder(folderName(), folderList));
         }
         return out;
@@ -325,6 +344,15 @@ final class AppCatalog {
 
     int glassStyle() { return prefs.getInt(KEY_STYLE, GlassTheme.STYLE_DARK); }
     void setGlassStyle(int style) { prefs.edit().putInt(KEY_STYLE, style).apply(); }
+
+    boolean iconThemeEnabled() { return prefs.getBoolean(KEY_ICON_THEME, true); }
+    void setIconThemeEnabled(boolean on) { prefs.edit().putBoolean(KEY_ICON_THEME, on).apply(); }
+
+    int iconStyle() { return prefs.getInt(KEY_ICON_STYLE, GlassIconPack.ICON_STYLE_DEFAULT); }
+    void setIconStyle(int style) { prefs.edit().putInt(KEY_ICON_STYLE, style).apply(); }
+
+    int iconTint() { return prefs.getInt(KEY_ICON_TINT, 0xFF38BDF8); }
+    void setIconTint(int color) { prefs.edit().putInt(KEY_ICON_TINT, color).apply(); }
 
     int wallpaperPreset() { return prefs.getInt(KEY_WALLPAPER, LiquidWallpaper.WP_MIDNIGHT); }
     void setWallpaperPreset(int preset) { prefs.edit().putInt(KEY_WALLPAPER, preset).apply(); }

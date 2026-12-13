@@ -67,10 +67,10 @@ final class SpotlightOverlay extends FrameLayout {
         searchBar.setPadding(theme.dp(16), theme.dp(4), theme.dp(10), theme.dp(4));
         searchBar.setClickable(true);
 
-        TextView glassIcon = new TextView(c);
-        glassIcon.setText("🔍");
-        glassIcon.setTextSize(16);
-        searchBar.addView(glassIcon);
+        ImageView glassIcon = new ImageView(c);
+        int magPx = theme.dp(18);
+        glassIcon.setImageDrawable(GlassGlyphs.icon(GlassGlyphs.Glyph.SEARCH, theme.textSecondary, magPx));
+        searchBar.addView(glassIcon, new LinearLayout.LayoutParams(magPx, magPx));
 
         searchInput = new EditText(c);
         searchInput.setHint(R.string.search_hint);
@@ -227,7 +227,7 @@ final class SpotlightOverlay extends FrameLayout {
                     cell.setPadding(theme.dp(4), theme.dp(2), theme.dp(4), theme.dp(2));
 
                     ImageView iv = new ImageView(c);
-                    iv.setImageBitmap(theme.renderSquircleIcon(item.id(), item.loadDrawable(pm), iconSize));
+                    iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), iconSize));
                     cell.addView(iv, new LinearLayout.LayoutParams(iconSize, iconSize));
 
                     TextView label = new TextView(c);

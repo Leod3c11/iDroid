@@ -31,11 +31,11 @@ import java.util.List;
 final class GlassOverlays {
     static final class Action {
         final String label;
-        final String glyph;
+        final GlassGlyphs.Glyph glyph;
         final boolean destructive;
         final Runnable run;
 
-        Action(String label, String glyph, boolean destructive, Runnable run) {
+        Action(String label, GlassGlyphs.Glyph glyph, boolean destructive, Runnable run) {
             this.label = label;
             this.glyph = glyph;
             this.destructive = destructive;
@@ -58,10 +58,9 @@ final class GlassOverlays {
         center.setGravity(Gravity.CENTER_HORIZONTAL);
         center.setClickable(false);
 
-        int iconSize = theme.dp(72);
+        int iconSize = theme.dp(74);
         ImageView icon = new ImageView(c);
-        icon.setImageBitmap(theme.renderSquircleIcon(item.id(),
-                item.loadDrawable(c.getPackageManager()), iconSize));
+        icon.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(c.getPackageManager()), iconSize));
         center.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
 
         TextView name = new TextView(c);
@@ -81,6 +80,7 @@ final class GlassOverlays {
         menu.setBackground(theme.modalDrawable(menu, 20));
         menu.setClickable(true);
 
+        int glyphPx = theme.dp(19);
         for (int i = 0; i < actions.size(); i++) {
             final Action act = actions.get(i);
             if (i > 0) {
@@ -100,11 +100,10 @@ final class GlassOverlays {
             lbl.setTextColor(act.destructive ? theme.accentCoral : theme.textPrimary);
             row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-            TextView glyph = new TextView(c);
-            glyph.setText(act.glyph);
-            glyph.setTextSize(16);
-            glyph.setTextColor(act.destructive ? theme.accentCoral : theme.textSecondary);
-            row.addView(glyph);
+            ImageView glyphView = new ImageView(c);
+            glyphView.setImageDrawable(GlassGlyphs.icon(act.glyph,
+                    act.destructive ? theme.accentCoral : theme.textSecondary, glyphPx));
+            row.addView(glyphView, new LinearLayout.LayoutParams(glyphPx, glyphPx));
 
             row.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -210,7 +209,7 @@ final class GlassOverlays {
                     cell.setPadding(theme.dp(3), 0, theme.dp(3), 0);
 
                     ImageView iv = new ImageView(c);
-                    iv.setImageBitmap(theme.renderSquircleIcon(item.id(), item.loadDrawable(pm), iconSize));
+                    iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), iconSize));
                     cell.addView(iv, new LinearLayout.LayoutParams(iconSize, iconSize));
 
                     TextView lbl = new TextView(c);
@@ -250,7 +249,6 @@ final class GlassOverlays {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
         wrap.addView(card, cardLp);
-        // Cap tall categories cleanly inside maxH.
         scroll.getLayoutParams().height = items.size() > cols * 3 ? maxH : ViewGroup.LayoutParams.WRAP_CONTENT;
 
         overlay.addView(wrap, new FrameLayout.LayoutParams(
@@ -271,6 +269,7 @@ final class GlassOverlays {
         menu.setBackground(theme.modalDrawable(menu, 18));
         menu.setClickable(true);
 
+        int glyphPx = theme.dp(18);
         for (int i = 0; i < actions.size(); i++) {
             final Action act = actions.get(i);
             if (i > 0) {
@@ -290,11 +289,9 @@ final class GlassOverlays {
             lbl.setTextColor(theme.textPrimary);
             row.addView(lbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-            TextView glyph = new TextView(c);
-            glyph.setText(act.glyph);
-            glyph.setTextSize(15);
-            glyph.setTextColor(theme.textSecondary);
-            row.addView(glyph);
+            ImageView glyphView = new ImageView(c);
+            glyphView.setImageDrawable(GlassGlyphs.icon(act.glyph, theme.textSecondary, glyphPx));
+            row.addView(glyphView, new LinearLayout.LayoutParams(glyphPx, glyphPx));
 
             row.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);

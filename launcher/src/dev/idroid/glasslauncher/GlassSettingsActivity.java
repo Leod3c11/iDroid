@@ -122,11 +122,10 @@ public final class GlassSettingsActivity extends Activity {
         searchWrap.setBackground(searchBg);
         searchWrap.setPadding(dp(16), dp(2), dp(16), dp(2));
 
-        TextView mag = new TextView(this);
-        mag.setText("🔍");
-        mag.setTextSize(15);
-        mag.setTextColor(TEXT_SECONDARY);
-        searchWrap.addView(mag);
+        ImageView mag = new ImageView(this);
+        int magPx = dp(17);
+        mag.setImageDrawable(GlassGlyphs.icon(GlassGlyphs.Glyph.SEARCH, TEXT_SECONDARY, magPx));
+        searchWrap.addView(mag, new LinearLayout.LayoutParams(magPx, magPx));
 
         searchBox = new EditText(this);
         searchBox.setHint(R.string.settings_search);
@@ -177,38 +176,46 @@ public final class GlassSettingsActivity extends Activity {
     private void render() {
         listBody.removeAllViews();
 
-        // Device profile hero card at top (shown when not filtering).
         if (filter.isEmpty()) {
             listBody.addView(buildDeviceCard());
         }
 
         // Group 1: Connectivity & Battery (matching top section of reference screenshot 5).
         List<RowSpec> g1 = new ArrayList<>();
-        g1.add(RowSpec.link(0xFF0A84FF, "📶", getString(R.string.settings_wifi), null,
+        g1.add(RowSpec.link(0xFF0A84FF, GlassGlyphs.Glyph.WIFI, getString(R.string.settings_wifi), null,
                 () -> safeStart(new Intent(Settings.ACTION_WIFI_SETTINGS))));
-        g1.add(RowSpec.link(0xFF0A84FF, "ᛒ", getString(R.string.settings_bluetooth), null,
+        g1.add(RowSpec.link(0xFF0A84FF, GlassGlyphs.Glyph.BLUETOOTH, getString(R.string.settings_bluetooth), null,
                 () -> safeStart(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))));
-        g1.add(RowSpec.link(0xFF30D158, "🔋", getString(R.string.settings_battery), null,
+        g1.add(RowSpec.link(0xFF30D158, GlassGlyphs.Glyph.BATTERY, getString(R.string.settings_battery), null,
                 () -> safeStart(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY))));
         addGroup(g1);
 
-        // Group 2: Glass Home Visuals, Wallpaper, Widgets & Layout.
+        // Group 2: Theme, Icons, Wallpaper, Widgets & Layout.
         List<RowSpec> g2 = new ArrayList<>();
+        g2.add(RowSpec.toggle(0xFF5856D6, GlassGlyphs.Glyph.CUSTOMIZE, getString(R.string.settings_icon_theme),
+                catalog.iconThemeEnabled(), checked -> {
+                    catalog.setIconThemeEnabled(checked);
+                    GlassTheme.clearIconCache();
+                }));
+
+        g2.add(RowSpec.link(0xFFAF52DE, GlassGlyphs.Glyph.APPEARANCE, getString(R.string.settings_icon_style),
+                iconStyleLabel(catalog.iconStyle()), this::chooseIconStyle));
+
         String styleVal = catalog.glassStyle() == GlassTheme.STYLE_LIGHT
                 ? getString(R.string.settings_style_light)
                 : catalog.glassStyle() == GlassTheme.STYLE_AUTO
                 ? getString(R.string.settings_style_auto)
                 : getString(R.string.settings_style_dark);
-        g2.add(RowSpec.link(0xFF5E5CE6, "◐", getString(R.string.settings_glass_style), styleVal,
-                this::chooseGlassStyle));
+        g2.add(RowSpec.link(0xFF2C2C2E, GlassGlyphs.Glyph.APPEARANCE, getString(R.string.settings_glass_style),
+                styleVal, this::chooseGlassStyle));
 
-        g2.add(RowSpec.link(0xFF32ADE6, "✦", getString(R.string.settings_wallpaper_theme),
+        g2.add(RowSpec.link(0xFF32ADE6, GlassGlyphs.Glyph.WALLPAPER, getString(R.string.settings_wallpaper_theme),
                 wallpaperLabel(catalog.wallpaperPreset()), this::showWallpaperGallery));
 
         String gridVal = catalog.gridColumns() == 5
                 ? getString(R.string.settings_grid_5)
                 : getString(R.string.settings_grid_4);
-        g2.add(RowSpec.link(0xFF0A84FF, "⊞", getString(R.string.settings_grid), gridVal, () -> {
+        g2.add(RowSpec.link(0xFF0A84FF, GlassGlyphs.Glyph.GRID, getString(R.string.settings_grid), gridVal, () -> {
             catalog.setGridColumns(catalog.gridColumns() == 4 ? 5 : 4);
             render();
         }));
@@ -218,38 +225,36 @@ public final class GlassSettingsActivity extends Activity {
                 : catalog.homeWidgetPreset() == AppCatalog.WIDGET_PRESET_NONE
                 ? getString(R.string.settings_home_widgets_off)
                 : getString(R.string.settings_home_widgets_on);
-        g2.add(RowSpec.link(0xFFAF52DE, "◫", getString(R.string.settings_home_widgets), widgetVal,
-                this::chooseHomeWidgets));
+        g2.add(RowSpec.link(0xFF5E5CE6, GlassGlyphs.Glyph.WIDGETS, getString(R.string.settings_home_widgets),
+                widgetVal, this::chooseHomeWidgets));
 
-        g2.add(RowSpec.link(0xFF38BDF8, "☀", getString(R.string.settings_weather_city),
+        g2.add(RowSpec.link(0xFF38BDF8, GlassGlyphs.Glyph.WEATHER, getString(R.string.settings_weather_city),
                 catalog.weatherCity(), this::editWeatherCity));
 
-        g2.add(RowSpec.toggle(0xFF6366F1, "Aa", getString(R.string.settings_labels),
-                catalog.showLabels(), checked -> {
-                    catalog.setShowLabels(checked);
-                }));
+        g2.add(RowSpec.toggle(0xFF6366F1, GlassGlyphs.Glyph.LABELS, getString(R.string.settings_labels),
+                catalog.showLabels(), checked -> catalog.setShowLabels(checked)));
 
         boolean isDef = isDefaultHome();
-        g2.add(RowSpec.link(0xFFFF9F0A, "⌂", getString(R.string.settings_default_home),
+        g2.add(RowSpec.link(0xFFFF9F0A, GlassGlyphs.Glyph.HOME, getString(R.string.settings_default_home),
                 getString(isDef ? R.string.settings_default_home_active : R.string.settings_default_home_choose),
                 this::openHomeSettings));
         addGroup(g2);
 
         // Group 3: System shortcuts & maintenance.
         List<RowSpec> g3 = new ArrayList<>();
-        g3.add(RowSpec.link(0xFF0A84FF, "☀", getString(R.string.settings_display), null,
+        g3.add(RowSpec.link(0xFF0A84FF, GlassGlyphs.Glyph.DISPLAY, getString(R.string.settings_display), null,
                 () -> safeStart(new Intent(Settings.ACTION_DISPLAY_SETTINGS))));
-        g3.add(RowSpec.link(0xFFFF375F, "♪", getString(R.string.settings_sound), null,
+        g3.add(RowSpec.link(0xFFFF375F, GlassGlyphs.Glyph.SOUND, getString(R.string.settings_sound), null,
                 () -> safeStart(new Intent(Settings.ACTION_SOUND_SETTINGS))));
-        g3.add(RowSpec.link(0xFF5856D6, "◩", getString(R.string.settings_apps_android), null,
+        g3.add(RowSpec.link(0xFF5856D6, GlassGlyphs.Glyph.APPS, getString(R.string.settings_apps_android), null,
                 () -> safeStart(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS))));
-        g3.add(RowSpec.link(0xFF64D2FF, "🖼", getString(R.string.settings_system_wallpaper), null, () -> {
+        g3.add(RowSpec.link(0xFF32ADE6, GlassGlyphs.Glyph.WALLPAPER, getString(R.string.settings_system_wallpaper), null, () -> {
             safeStart(Intent.createChooser(
                     new Intent(Intent.ACTION_SET_WALLPAPER), getString(R.string.settings_system_wallpaper)));
         }));
         int hidden = catalog.hiddenCount();
         if (hidden > 0) {
-            g3.add(RowSpec.link(0xFF8E8E93, "↺", getString(R.string.settings_reset_hidden),
+            g3.add(RowSpec.link(0xFF8E8E93, GlassGlyphs.Glyph.RESET, getString(R.string.settings_reset_hidden),
                     getString(R.string.settings_reset_hidden_count, hidden), () -> {
                         catalog.restoreAllHidden();
                         render();
@@ -294,11 +299,10 @@ public final class GlassSettingsActivity extends Activity {
 
         card.addView(texts, tlp);
 
-        TextView chev = new TextView(this);
-        chev.setText("›");
-        chev.setTextSize(22);
-        chev.setTextColor(CHEVRON);
-        card.addView(chev);
+        ImageView chev = new ImageView(this);
+        int cpx = dp(15);
+        chev.setImageDrawable(GlassGlyphs.icon(GlassGlyphs.Glyph.CHEVRON, CHEVRON, cpx));
+        card.addView(chev, new LinearLayout.LayoutParams(cpx, cpx));
 
         card.setOnClickListener(v -> safeStart(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)));
         return card;
@@ -343,13 +347,13 @@ public final class GlassSettingsActivity extends Activity {
         row.setPadding(dp(14), dp(11), dp(14), dp(11));
         row.setMinimumHeight(dp(50));
 
-        // Colored squircle icon badge (matching screenshot 5).
-        TextView badge = new TextView(this);
-        badge.setText(r.glyph);
-        badge.setTextSize(15);
-        badge.setTextColor(0xFFFFFFFF);
-        badge.setGravity(Gravity.CENTER);
+        // Colored squircle badge with crisp white vector glyph (matching screenshot 5).
+        FrameLayout badge = new FrameLayout(this);
         badge.setBackground(roundedRect(r.badgeColor, dp(8)));
+        ImageView icon = new ImageView(this);
+        int ipx = dp(18);
+        icon.setImageDrawable(GlassGlyphs.icon(r.glyph, 0xFFFFFFFF, ipx));
+        badge.addView(icon, new FrameLayout.LayoutParams(ipx, ipx, Gravity.CENTER));
         row.addView(badge, new LinearLayout.LayoutParams(dp(30), dp(30)));
 
         TextView title = new TextView(this);
@@ -388,17 +392,44 @@ public final class GlassSettingsActivity extends Activity {
                 vlp.rightMargin = dp(8);
                 row.addView(val, vlp);
             }
-            TextView chev = new TextView(this);
-            chev.setText("›");
-            chev.setTextSize(21);
-            chev.setTextColor(CHEVRON);
-            row.addView(chev);
+            ImageView chev = new ImageView(this);
+            int cpx = dp(15);
+            chev.setImageDrawable(GlassGlyphs.icon(GlassGlyphs.Glyph.CHEVRON, CHEVRON, cpx));
+            row.addView(chev, new LinearLayout.LayoutParams(cpx, cpx));
             row.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 if (r.onClick != null) r.onClick.run();
             });
         }
         return row;
+    }
+
+    private String iconStyleLabel(int style) {
+        switch (style) {
+            case GlassIconPack.ICON_STYLE_DARK: return getString(R.string.settings_icon_dark);
+            case GlassIconPack.ICON_STYLE_CLEAR_GLASS: return getString(R.string.settings_icon_clear);
+            case GlassIconPack.ICON_STYLE_TINTED: return getString(R.string.settings_icon_tinted);
+            case GlassIconPack.ICON_STYLE_DEFAULT:
+            default: return getString(R.string.settings_icon_default);
+        }
+    }
+
+    private void chooseIconStyle() {
+        String[] choices = {
+                getString(R.string.settings_icon_default),
+                getString(R.string.settings_icon_dark),
+                getString(R.string.settings_icon_clear),
+                getString(R.string.settings_icon_tinted),
+        };
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.settings_icon_style)
+                .setSingleChoiceItems(choices, catalog.iconStyle(), (d, which) -> {
+                    catalog.setIconStyle(which);
+                    GlassTheme.clearIconCache();
+                    d.dismiss();
+                    render();
+                })
+                .show();
     }
 
     private void showWallpaperGallery() {
@@ -578,7 +609,7 @@ public final class GlassSettingsActivity extends Activity {
 
     private static final class RowSpec {
         final int badgeColor;
-        final String glyph;
+        final GlassGlyphs.Glyph glyph;
         final String title;
         final String value;
         final boolean isToggle;
@@ -586,7 +617,7 @@ public final class GlassSettingsActivity extends Activity {
         final Runnable onClick;
         final java.util.function.Consumer<Boolean> onToggle;
 
-        private RowSpec(int badgeColor, String glyph, String title, String value, boolean isToggle,
+        private RowSpec(int badgeColor, GlassGlyphs.Glyph glyph, String title, String value, boolean isToggle,
                         boolean checked, Runnable onClick, java.util.function.Consumer<Boolean> onToggle) {
             this.badgeColor = badgeColor;
             this.glyph = glyph;
@@ -598,11 +629,11 @@ public final class GlassSettingsActivity extends Activity {
             this.onToggle = onToggle;
         }
 
-        static RowSpec link(int color, String glyph, String title, String value, Runnable click) {
+        static RowSpec link(int color, GlassGlyphs.Glyph glyph, String title, String value, Runnable click) {
             return new RowSpec(color, glyph, title, value, false, false, click, null);
         }
 
-        static RowSpec toggle(int color, String glyph, String title, boolean checked,
+        static RowSpec toggle(int color, GlassGlyphs.Glyph glyph, String title, boolean checked,
                               java.util.function.Consumer<Boolean> onToggle) {
             return new RowSpec(color, glyph, title, null, true, checked, null, onToggle);
         }
