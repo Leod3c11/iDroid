@@ -63,13 +63,21 @@ class FrameHint {
   using MaxThreads = int (*)(void* manager);
 
  public:
-  // The hint service's functions, this process's threads and clock, and which of those threads
-  // are the library's: the platform's below, a test's where it gives them.
+  // Role of a thread of this process for ADPF session membership:
+  //   kCritical: frame-path thread (compositor, service, display, window draw, Vulkan submit/complete)
+  //   kHost:     other active host/client thread
+  //   kLibrary:  background library worker (e.g. shader compile pool)
+  //   kIdle:     sleeping housekeeping thread (accept/sigwait/stats) — omitted from the session
+  enum class ThreadRole { kCritical, kHost, kLibrary, kIdle };
+
+  // The hint service's functions, this process's threads and clock, and how each thread is
+  // classified: the platform's below, a test's where it gives them.
   struct Seams {
     std::vector<int32_t> (*threads)() = nullptr;
     int64_t (*now)() = nullptr;
     int32_t (*self)() = nullptr;
     bool (*library_thread)(int32_t tid) = nullptr;
+    ThreadRole (*thread_role)(int32_t tid) = nullptr;
     CreateSession create = nullptr;
     UpdateTarget update_target = nullptr;
     ReportActual report = nullptr;
@@ -122,6 +130,7 @@ class FrameHint {
     if (!seams_.threads) seams_.threads = &FrameHint::process_threads;
     if (!seams_.now) seams_.now = &FrameHint::now_ns;
     if (!seams_.self) seams_.self = &FrameHint::self_tid;
+    if (!seams_.thread_role && !seams_.library_thread) seams_.thread_role = &FrameHint::classify_thread;
     if (!seams_.library_thread) seams_.library_thread = &FrameHint::library_thread;
   }
 
@@ -133,17 +142,44 @@ class FrameHint {
 
   static int32_t self_tid() { return static_cast<int32_t>(syscall(SYS_gettid)); }
 
-  // Whether `tid` is one of the library's threads, which wait on the host's calls: its compile
-  // pool's and queues' (`reims-vgpu.*`, cut to the 15 bytes a thread's name keeps).
-  static bool library_thread(int32_t tid) {
+  static bool read_comm(int32_t tid, char (&comm)[16]) {
     char path[48];
     snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
-    char comm[16] = {};
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     const ssize_t n = read(fd, comm, sizeof comm - 1);
     close(fd);
-    return n > 0 && strncmp(comm, "reims-vgpu", 10) == 0;
+    if (n <= 0) return false;
+    comm[n] = '\0';
+    for (ssize_t i = n - 1; i >= 0 && (comm[i] == '\n' || comm[i] == '\r'); --i) comm[i] = '\0';
+    return true;
+  }
+
+  // Classify a thread by its Linux comm (up to 15 bytes): keep the frame's critical path
+  // (compositor, service, display, window draw, Vulkan submission/completion) ahead of other
+  // clients and background compile workers, and keep purely idle housekeeping threads out.
+  static ThreadRole classify_thread(int32_t tid) {
+    char comm[16] = {};
+    if (!read_comm(tid, comm)) return ThreadRole::kHost;
+    if (strcmp(comm, "gpu-accept") == 0 || strcmp(comm, "gpu-sigterm") == 0 ||
+        strcmp(comm, "gpu-sigdump") == 0 || strcmp(comm, "reims-vgpu.coun") == 0 ||
+        strcmp(comm, "reims-vgpu-summ") == 0 || strcmp(comm, "reims-vgpu.trac") == 0)
+      return ThreadRole::kIdle;
+    if (strcmp(comm, "gpu-compositor") == 0 || strcmp(comm, "gpu-service") == 0 ||
+        strcmp(comm, "gpu-display") == 0 || strncmp(comm, "reims-vgpu.wind", 15) == 0 ||
+        strncmp(comm, "m2v-submit", 10) == 0 || strncmp(comm, "m2v-complete", 12) == 0)
+      return ThreadRole::kCritical;
+    if (strncmp(comm, "reims-vgpu", 10) == 0) return ThreadRole::kLibrary;
+    return ThreadRole::kHost;
+  }
+
+  // Whether `tid` is one of the library's threads, which wait on the host's calls: its compile
+  // pool's and queues' (`reims-vgpu.*`, cut to the 15 bytes a thread's name keeps).
+  static bool library_thread(int32_t tid) { return classify_thread(tid) == ThreadRole::kLibrary; }
+
+  ThreadRole role_of(int32_t tid) const {
+    if (seams_.thread_role) return seams_.thread_role(tid);
+    return seams_.library_thread(tid) ? ThreadRole::kLibrary : ThreadRole::kHost;
   }
 
   // Whether the hint service's functions and manager are here: looked up once.
@@ -192,26 +228,49 @@ class FrameHint {
     return tids;
   }
 
-  // Rank threads only on fallback. Within each group keep current members ahead of new
-  // arrivals, so a new host thread can replace a library worker without displacing a peer.
-  std::vector<int32_t> preferred() const {
-    std::vector<int32_t> held_host, fresh_host, held_library, fresh_library;
-    std::vector<int32_t> chosen;
+  // Active threads (excluding purely idle housekeeping threads, falling back to all if none).
+  std::vector<int32_t> active_threads() const {
+    if (!seams_.thread_role) return all_;
+    std::vector<int32_t> out;
+    out.reserve(all_.size());
     const int32_t self = seams_.self();
     for (int32_t tid : all_) {
+      if (tid == self || role_of(tid) != ThreadRole::kIdle) out.push_back(tid);
+    }
+    return out.empty() ? all_ : out;
+  }
+
+  // Rank threads for tight caps / fallback. Within each group keep current members ahead of new
+  // arrivals, so a new critical or host thread can replace a background worker without displacing
+  // a peer. Purely idle housekeeping threads are omitted unless nothing else is left.
+  std::vector<int32_t> preferred(const std::vector<int32_t>& pool) const {
+    std::vector<int32_t> held_critical, fresh_critical, held_host, fresh_host, held_library, fresh_library;
+    std::vector<int32_t> chosen;
+    const int32_t self = seams_.self();
+    for (int32_t tid : pool) {
       if (tid == self) {
         chosen.push_back(tid);
         continue;
       }
       const bool held = std::binary_search(tids_.begin(), tids_.end(), tid);
-      if (seams_.library_thread(tid))
-        (held ? held_library : fresh_library).push_back(tid);
-      else
-        (held ? held_host : fresh_host).push_back(tid);
+      switch (role_of(tid)) {
+        case ThreadRole::kCritical:
+          (held ? held_critical : fresh_critical).push_back(tid);
+          break;
+        case ThreadRole::kHost:
+          (held ? held_host : fresh_host).push_back(tid);
+          break;
+        case ThreadRole::kLibrary:
+          (held ? held_library : fresh_library).push_back(tid);
+          break;
+        case ThreadRole::kIdle:
+          break;
+      }
     }
-    for (const auto* list : {&held_host, &fresh_host, &held_library, &fresh_library})
+    for (const auto* list :
+         {&held_critical, &fresh_critical, &held_host, &fresh_host, &held_library, &fresh_library})
       chosen.insert(chosen.end(), list->begin(), list->end());
-    return chosen;
+    return chosen.empty() ? pool : chosen;
   }
 
   // A refused setThreads leaves the previous session in place.
@@ -234,22 +293,23 @@ class FrameHint {
     auto all = seams_.threads();
     if (all.empty() || all == all_) return;
     all_ = std::move(all);
-    if (session_ && all_ == tids_) return;
+    auto active = active_threads();
+    if (session_ && active == tids_) return;
     if (session_ && !seams_.set_threads) {
       seams_.close(session_);
       session_ = nullptr;
     }
 
-    size_t n = all_.size();
+    size_t n = active.size();
     std::vector<int32_t> ranked;
     if (n > kMaxSessionThreads) {
-      ranked = preferred();
+      ranked = preferred(active);
       n = kMaxSessionThreads;
       if (try_threads(ranked, n)) return;
-    } else if (try_threads(all_, n)) return;
+    } else if (try_threads(active, n)) return;
     const size_t first = n;  // the largest count actually handed over, for the refusal line
     if (n > 1) {
-      if (ranked.empty()) ranked = preferred();
+      if (ranked.empty()) ranked = preferred(active);
       const size_t cap = platform_limit();
       while (n > 1) {
         n = cap && cap < n ? cap : (n + 1) / 2;

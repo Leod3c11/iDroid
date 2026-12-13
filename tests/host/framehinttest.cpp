@@ -249,6 +249,43 @@ void test_recreate_without_set_threads() {
         "without setThreads, recreate with the new full set");
 }
 
+void test_critical_and_idle_roles() {
+  Fake fake;
+  g = &fake;
+  fake.self = 150;
+  fake.cap = 5;
+  fake.refuse_above = 5;
+  // Idle housekeeping threads have the lowest TIDs (main accept, sigterm, sigdump), followed by a
+  // background client (104), then critical frame-path threads (compositor, service, display,
+  // reims-vgpu.window, m2v-submit), then shader compile workers (200..239).
+  fake.threads = {101, 102, 103, 104, 110, 111, 112, 120, 121, 150};
+  for (int32_t tid = 200; tid < 240; ++tid) fake.threads.push_back(tid);
+  auto seams = test_seams();
+  seams.library_thread = nullptr;
+  seams.thread_role = [](int32_t tid) {
+    if (tid == 101 || tid == 102 || tid == 103) return FrameHint::ThreadRole::kIdle;
+    if (tid == 110 || tid == 111 || tid == 112 || tid == 120 || tid == 121)
+      return FrameHint::ThreadRole::kCritical;
+    if (tid >= 200) return FrameHint::ThreadRole::kLibrary;
+    return FrameHint::ThreadRole::kHost;
+  };
+  FrameHint hint(seam_say, seams, &fake);
+  second(hint);
+  check(fake.asked == std::vector<size_t>({32, 5}),
+        "critical/idle: try 32 active threads then fall back to cap 5");
+  check(fake.made.size() == 2 && fake.made[1] == std::vector<int32_t>({150, 110, 111, 112, 120}),
+        "critical/idle: under cap 5, self and critical frame threads beat idle and background clients");
+  // When all active threads fit under the cap, idle housekeeping threads are still omitted.
+  Fake small;
+  g = &small;
+  small.self = 150;
+  small.threads = {101, 102, 103, 110, 150};
+  FrameHint small_hint(seam_say, seams, &small);
+  second(small_hint);
+  check(small.made.size() == 1 && small.made[0] == std::vector<int32_t>({110, 150}),
+        "critical/idle: idle threads are excluded even when everything fits");
+}
+
 }  // namespace
 
 int main() {
@@ -260,6 +297,7 @@ int main() {
   test_all_refused_is_not_retried();
   test_growth_after_a_session();
   test_recreate_without_set_threads();
+  test_critical_and_idle_roles();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -43,7 +44,10 @@ class DisplayOut {
     width_ = width, height_ = height, relay_ = relay;
     reader_ = make_reader(&window_);
     if (!reader_) return false;
-    std::thread([this] { link_loop(); }).detach();
+    std::thread([this] {
+      prctl(PR_SET_NAME, "gpu-display", 0, 0, 0);
+      link_loop();
+    }).detach();
     return true;
   }
 

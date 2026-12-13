@@ -54,6 +54,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -380,7 +381,8 @@ struct GpuPerf {
         close(fd);
         if (n <= 0) continue;
         if (strncmp(comm, "reims-vgpu.wind", 15) == 0 || strncmp(comm, "m2v-submit", 10) == 0 ||
-            strncmp(comm, "m2v-complete", 12) == 0)
+            strncmp(comm, "m2v-complete", 12) == 0 || strncmp(comm, "gpu-display", 11) == 0 ||
+            strncmp(comm, "gpu-compositor", 14) == 0)
           boost_tid(tid, -8, true);
       }
       closedir(d);
@@ -564,6 +566,7 @@ class Host {
 
   // One connection, to its end.
   void serve(int fd) {
+    prctl(PR_SET_NAME, "gpu-client", 0, 0, 0);
     Client* client = nullptr;
     std::vector<uint8_t> packet(sizeof(gpulink::Request) + gpulink::kStructMax);
     std::vector<uint8_t> struct_out;
@@ -605,12 +608,21 @@ class Host {
             break;
           }
           client = new_client(fd);
+          if (client->compositor) {
+            prctl(PR_SET_NAME, "gpu-compositor", 0, 0, 0);
+            perf_.boost_tid(static_cast<int32_t>(syscall(SYS_gettid)), -8, true);
+          }
           rp.client = client->id;
           rp.key = client->key;
           pass_fd = region_fd_;
           break;
         case gpulink::kAttach:
-          if (client || !(client = attach(rq.client, rq.key))) rp.result = kIOReturnNotOpen;
+          if (client || !(client = attach(rq.client, rq.key))) {
+            rp.result = kIOReturnNotOpen;
+          } else if (client->compositor) {
+            prctl(PR_SET_NAME, "gpu-compositor", 0, 0, 0);
+            perf_.boost_tid(static_cast<int32_t>(syscall(SYS_gettid)), -8, true);
+          }
           break;
         case gpulink::kEventPort: {
           std::lock_guard<std::mutex> hold(lock_);
@@ -916,6 +928,7 @@ class Host {
   // queues' rings (RgfxAccelerator::queueInterrupt), which wakes a process's completion thread
   // for a ring whose producer moved and that holds records the process has not taken.
   void service_loop() {
+    prctl(PR_SET_NAME, "gpu-service", 0, 0, 0);
     {
       int32_t tid = static_cast<int32_t>(syscall(SYS_gettid));
       perf_.boost_tid(tid, -8, true);
@@ -3289,6 +3302,7 @@ static void exit_on_sigterm() {
   sigemptyset(&set);
   sigaddset(&set, SIGTERM);
   std::thread([set] {
+    prctl(PR_SET_NAME, "gpu-sigterm", 0, 0, 0);
     int sig = 0;
     while (sigwait(&set, &sig) != 0 || sig != SIGTERM) {
     }
@@ -3434,6 +3448,7 @@ int main(int argc, char** argv) {
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;
   started.store(true);
   std::thread([dump_set] {
+    prctl(PR_SET_NAME, "gpu-sigdump", 0, 0, 0);
     for (int sig;;)
       if (sigwait(&dump_set, &sig) == 0) {
         if (sig == SIGUSR2) threads::dump_all();
@@ -3441,6 +3456,7 @@ int main(int argc, char** argv) {
       }
   }).detach();
   say("listening on %s", path);
+  prctl(PR_SET_NAME, "gpu-accept", 0, 0, 0);
   for (;;) {
     int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
     if (fd < 0) {
