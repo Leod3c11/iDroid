@@ -12,47 +12,44 @@ import android.view.animation.DecelerateInterpolator;
 import android.widget.OverScroller;
 
 /**
- * High-refresh horizontal pager for Home Screen pages (Today widgets, Home pages, App Library)
- * with springy deceleration, velocity snapping, and downward swipe detection for Spotlight search.
+ * 120 Hz horizontal workspace pager featuring spring-like deceleration, soft rubber-band
+ * overscroll, continuous scroll progress callbacks for wallpaper parallax and progressive blur,
+ * and interactive finger-tracked vertical pull-down gestures for Spotlight search.
  */
 final class PagedWorkspace extends ViewGroup {
     interface Listener {
         void onPageChanged(int page);
         void onScrollFraction(float pagePosition);
-        void onPullDownSearch();
+        void onPullProgress(float fraction);
+        void onPullRelease(boolean commitOpen);
     }
 
     private final OverScroller scroller;
     private final int touchSlop;
     private final int minFlingVelocity;
+    private final float pullDistancePx;
     private VelocityTracker velocity;
     private Listener listener;
 
     private int currentPage = 0;
     private float downX, downY, lastX;
     private boolean draggingHorizontal;
-    private boolean pullTriggered;
+    private boolean draggingDown;
+    private float lastPullFraction;
 
     PagedWorkspace(Context c) {
         super(c);
-        this.scroller = new OverScroller(c, new DecelerateInterpolator(2.0f));
+        this.scroller = new OverScroller(c, new DecelerateInterpolator(2.2f));
         ViewConfiguration vc = ViewConfiguration.get(c);
         this.touchSlop = vc.getScaledTouchSlop();
         this.minFlingVelocity = vc.getScaledMinimumFlingVelocity() * 2;
+        this.pullDistancePx = GlassTheme.dp(c, 150);
         setClipChildren(false);
     }
 
-    void setListener(Listener l) {
-        this.listener = l;
-    }
-
-    int getCurrentPage() {
-        return currentPage;
-    }
-
-    int getPageCount() {
-        return getChildCount();
-    }
+    void setListener(Listener l) { this.listener = l; }
+    int getCurrentPage() { return currentPage; }
+    int getPageCount() { return getChildCount(); }
 
     void setPage(int page, boolean smooth) {
         int count = getChildCount();
@@ -65,7 +62,8 @@ final class PagedWorkspace extends ViewGroup {
             if (!scroller.isFinished()) scroller.abortAnimation();
             if (smooth) {
                 int dx = targetX - getScrollX();
-                scroller.startScroll(getScrollX(), 0, dx, 0, 260);
+                int dur = Math.max(200, Math.min(340, Math.abs(dx) * 320 / Math.max(1, getWidth())));
+                scroller.startScroll(getScrollX(), 0, dx, 0, dur);
                 postInvalidateOnAnimation();
             } else {
                 scrollTo(targetX, 0);
@@ -117,20 +115,20 @@ final class PagedWorkspace extends ViewGroup {
 
     private boolean canCurrentPageScrollUp() {
         View child = getChildAt(currentPage);
-        if (child == null) return false;
-        return child.canScrollVertically(-1);
+        return child != null && child.canScrollVertically(-1);
     }
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
         int action = ev.getActionMasked();
-        if (action == MotionEvent.ACTION_MOVE && draggingHorizontal) return true;
+        if (action == MotionEvent.ACTION_MOVE && (draggingHorizontal || draggingDown)) return true;
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 downX = lastX = ev.getX();
                 downY = ev.getY();
                 draggingHorizontal = false;
-                pullTriggered = false;
+                draggingDown = false;
+                lastPullFraction = 0f;
                 if (!scroller.isFinished()) scroller.abortAnimation();
                 break;
             case MotionEvent.ACTION_MOVE:
@@ -143,16 +141,18 @@ final class PagedWorkspace extends ViewGroup {
                     velocity.addMovement(ev);
                     return true;
                 }
-                if (dy > touchSlop * 2.8f && Math.abs(dy) > Math.abs(dx) * 1.6f
-                        && !pullTriggered && !canCurrentPageScrollUp()) {
-                    pullTriggered = true;
-                    if (listener != null) listener.onPullDownSearch();
+                if (dy > touchSlop * 1.8f && Math.abs(dy) > Math.abs(dx) * 1.5f
+                        && !canCurrentPageScrollUp()) {
+                    draggingDown = true;
+                    if (velocity == null) velocity = VelocityTracker.obtain();
+                    velocity.addMovement(ev);
                     return true;
                 }
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 draggingHorizontal = false;
+                draggingDown = false;
                 recycleVelocity();
                 break;
         }
@@ -161,13 +161,6 @@ final class PagedWorkspace extends ViewGroup {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
-        if (pullTriggered) {
-            if (ev.getActionMasked() == MotionEvent.ACTION_UP
-                    || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                pullTriggered = false;
-            }
-            return true;
-        }
         if (velocity == null) velocity = VelocityTracker.obtain();
         velocity.addMovement(ev);
 
@@ -179,25 +172,28 @@ final class PagedWorkspace extends ViewGroup {
                 return true;
             case MotionEvent.ACTION_MOVE: {
                 float x = ev.getX();
-                float dx = lastX - x;
-                if (!draggingHorizontal) {
+                float y = ev.getY();
+                if (!draggingHorizontal && !draggingDown) {
                     float totalX = x - downX;
-                    float totalY = ev.getY() - downY;
+                    float totalY = y - downY;
                     if (Math.abs(totalX) > touchSlop && Math.abs(totalX) > Math.abs(totalY)) {
                         draggingHorizontal = true;
-                    } else if (totalY > touchSlop * 2.8f && Math.abs(totalY) > Math.abs(totalX) * 1.6f
+                    } else if (totalY > touchSlop * 1.8f && Math.abs(totalY) > Math.abs(totalX) * 1.5f
                             && !canCurrentPageScrollUp()) {
-                        pullTriggered = true;
-                        if (listener != null) listener.onPullDownSearch();
-                        return true;
+                        draggingDown = true;
                     }
                 }
+                if (draggingDown) {
+                    float pull = Math.max(0f, y - downY - touchSlop);
+                    lastPullFraction = Math.min(1f, pull / pullDistancePx);
+                    if (listener != null) listener.onPullProgress(lastPullFraction);
+                    return true;
+                }
                 if (draggingHorizontal) {
+                    float dx = lastX - x;
                     int maxScroll = Math.max(0, (getChildCount() - 1) * getWidth());
                     int next = Math.round(getScrollX() + dx);
-                    // Soft rubber-band resistance at the first and last pages.
-                    if (next < 0) next = Math.round(getScrollX() + dx * 0.30f);
-                    else if (next > maxScroll) next = Math.round(getScrollX() + dx * 0.30f);
+                    if (next < 0 || next > maxScroll) next = Math.round(getScrollX() + dx * 0.28f);
                     int over = getWidth() / 4;
                     next = Math.max(-over, Math.min(maxScroll + over, next));
                     scrollTo(next, 0);
@@ -207,17 +203,24 @@ final class PagedWorkspace extends ViewGroup {
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL: {
+                if (draggingDown) {
+                    velocity.computeCurrentVelocity(1000);
+                    float vy = velocity.getYVelocity();
+                    boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP
+                            && (lastPullFraction >= 0.30f || vy > minFlingVelocity);
+                    draggingDown = false;
+                    lastPullFraction = 0f;
+                    recycleVelocity();
+                    if (listener != null) listener.onPullRelease(commit);
+                    return true;
+                }
                 if (draggingHorizontal && getWidth() > 0) {
                     velocity.computeCurrentVelocity(1000);
                     float vx = velocity.getXVelocity();
                     int target = currentPage;
-                    if (vx < -minFlingVelocity) {
-                        target = currentPage + 1;
-                    } else if (vx > minFlingVelocity) {
-                        target = currentPage - 1;
-                    } else {
-                        target = Math.round((float) getScrollX() / getWidth());
-                    }
+                    if (vx < -minFlingVelocity) target = currentPage + 1;
+                    else if (vx > minFlingVelocity) target = currentPage - 1;
+                    else target = Math.round((float) getScrollX() / getWidth());
                     setPage(target, true);
                 }
                 draggingHorizontal = false;

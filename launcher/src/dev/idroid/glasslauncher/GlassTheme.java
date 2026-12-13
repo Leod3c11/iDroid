@@ -7,7 +7,6 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
@@ -18,8 +17,8 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
-import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.util.LruCache;
@@ -27,15 +26,20 @@ import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.OvershootInterpolator;
+import android.widget.ImageView;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 
 /**
  * High-fidelity Liquid Glass rendering engine:
- * - True frosted backdrop refraction: each glass surface samples the exact window-aligned
- *   region of {@link LiquidWallpaper#blurred()} behind it (falling back gracefully when the
- *   Android system wallpaper is chosen).
- * - Multi-layer directional specular lens rim (crisp top-left & bottom-right highlights).
- * - Continuous superellipse squircle icon masking with subtle top specular sheen.
- * - Crisp 120 Hz spring press feedback & jiggle edit-mode animation helpers.
+ * - On Android 13–17 (API 33+), drives {@link LiquidGlassShader} (GPU AGSL) for genuine optical
+ *   Snell refraction, chromatic dispersion at curved bezels, and gyroscope-reactive Fresnel rim
+ *   highlights on the Dock, Search pill, App Library cards, folders, widgets, and Clear Glass icons.
+ * - Tracks live glass views weakly so tilt and horizontal parallax invalidate refraction in sync.
+ * - Falls back seamlessly to window-aligned Canvas frosted glass on API 26–32 or system wallpaper.
  */
 final class GlassTheme {
     static final int STYLE_AUTO = 0;
@@ -58,7 +62,8 @@ final class GlassTheme {
     final int iconTint;
 
     private final float density;
-    private static final LruCache<String, Bitmap> ICON_CACHE = new LruCache<>(320);
+    private final List<WeakReference<View>> liveGlassViews = new ArrayList<>();
+    private static final LruCache<String, Bitmap> ICON_CACHE = new LruCache<>(360);
 
     GlassTheme(Context c, int styleMode, boolean iconThemeEnabled, int iconStyle, int iconTint) {
         DisplayMetrics dm = c.getResources().getDisplayMetrics();
@@ -76,14 +81,14 @@ final class GlassTheme {
             int night = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
             this.dark = (night == Configuration.UI_MODE_NIGHT_YES);
         }
-        this.textPrimary = dark ? 0xF7FFFFFF : 0xF0111827;
-        this.textSecondary = dark ? 0xA8E5E7EB : 0xB3374151;
+        this.textPrimary = dark ? 0xF8FFFFFF : 0xF0111827;
+        this.textSecondary = dark ? 0xAAE5E7EB : 0xB3374151;
         this.accentBlue = dark ? 0xFF0A84FF : 0xFF007AFF;
         this.accentGreen = 0xFF30D158;
         this.accentCoral = 0xFFFF453A;
         this.accentAmber = 0xFFFF9F0A;
         this.accentPurple = 0xFFBF5AF2;
-        this.scrimColor = dark ? 0x9E080B14 : 0x8CE8EEF8;
+        this.scrimColor = dark ? 0x99060912 : 0x8CE8EEF8;
     }
 
     int dp(float v) { return Math.round(v * density); }
@@ -94,34 +99,50 @@ final class GlassTheme {
                 TypedValue.COMPLEX_UNIT_DIP, v, c.getResources().getDisplayMetrics()));
     }
 
-    /** Translucent frosted card for App Library folders, widgets, and folders. */
+    /** Invalidates all attached Liquid Glass views when tilt or wallpaper parallax shifts. */
+    void invalidateGlassSurfaces() {
+        Iterator<WeakReference<View>> it = liveGlassViews.iterator();
+        while (it.hasNext()) {
+            View v = it.next().get();
+            if (v == null) {
+                it.remove();
+            } else if (v.isAttachedToWindow() && v.getVisibility() == View.VISIBLE) {
+                v.invalidate();
+            }
+        }
+    }
+
+    private Drawable registerGlass(View host, float radiusDp, GlassKind kind) {
+        if (host != null) liveGlassViews.add(new WeakReference<>(host));
+        return new LiquidGlassDrawable(host, this, dpf(radiusDp), kind);
+    }
+
     Drawable cardDrawable(View host, float radiusDp) {
-        return new LiquidGlassDrawable(host, this, dpf(radiusDp), GlassKind.FROSTED_CARD);
+        return registerGlass(host, radiusDp, GlassKind.FROSTED_CARD);
     }
 
-    /** Ultra-translucent liquid lens dock matching the reference floating dock. */
     Drawable dockDrawable(View host, float radiusDp) {
-        return new LiquidGlassDrawable(host, this, dpf(radiusDp), GlassKind.DOCK);
+        return registerGlass(host, radiusDp, GlassKind.DOCK);
     }
 
-    /** Crisp translucent pill for Search, Edit, and App Library search bar. */
     Drawable pillDrawable(View host) {
-        return new LiquidGlassDrawable(host, this, dpf(999), GlassKind.PILL);
+        return registerGlass(host, 999f, GlassKind.PILL);
     }
 
-    /** Deep charcoal-glass card for dark Calendar & Today overview widgets. */
     Drawable darkWidgetDrawable(View host, float radiusDp) {
-        return new LiquidGlassDrawable(host, this, dpf(radiusDp), GlassKind.DARK_WIDGET);
+        return registerGlass(host, radiusDp, GlassKind.DARK_WIDGET);
     }
 
-    /** Atmospheric sky-blue glass card for Weather widget. */
     Drawable weatherWidgetDrawable(View host, float radiusDp) {
-        return new LiquidGlassDrawable(host, this, dpf(radiusDp), GlassKind.WEATHER_WIDGET);
+        return registerGlass(host, radiusDp, GlassKind.WEATHER_WIDGET);
     }
 
-    /** Denser modal glass card for Context Menu, Spotlight results, and open Folders. */
     Drawable modalDrawable(View host, float radiusDp) {
-        return new LiquidGlassDrawable(host, this, dpf(radiusDp), GlassKind.MODAL);
+        return registerGlass(host, radiusDp, GlassKind.MODAL);
+    }
+
+    Drawable clearIconPlate(View host, float radiusDp) {
+        return registerGlass(host, radiusDp, GlassKind.CLEAR_ICON);
     }
 
     static void applyBackdropBlur(View target, float radiusPx) {
@@ -157,24 +178,37 @@ final class GlassTheme {
         return rendered;
     }
 
-    Bitmap renderSquircleIcon(String key, Drawable raw, int sizePx) {
-        String cacheKey = key + "@" + sizePx + ":" + iconStyle + ":" + iconTint;
-        Bitmap cached = ICON_CACHE.get(cacheKey);
-        if (cached != null && !cached.isRecycled()) return cached;
-        Bitmap rendered = GlassIconPack.render(key, "", raw, sizePx, false, iconStyle, iconTint);
-        ICON_CACHE.put(cacheKey, rendered);
-        return rendered;
+    /**
+     * Binds a themed icon bitmap to an ImageView and attaches a refractive Liquid Glass plate
+     * when Clear Glass finish is active (full AGSL for primary icons, lightweight frosted crystal
+     * plate for tiny folder/library mini tiles to stay locked at 120 Hz).
+     */
+    void bindIconView(ImageView iv, AppCatalog.AppItem item, Drawable raw, int sizePx) {
+        iv.setImageBitmap(renderThemedIcon(item, raw, sizePx));
+        if (iconStyle == GlassIconPack.ICON_STYLE_CLEAR_GLASS) {
+            if (sizePx >= dp(40)) {
+                iv.setBackground(clearIconPlate(iv, sizePx * 0.225f / dpf(1f)));
+            } else {
+                GradientDrawable miniGlass = new GradientDrawable();
+                miniGlass.setColor(dark ? 0x3A2E3852 : 0x54FFFFFF);
+                miniGlass.setCornerRadius(sizePx * 0.225f);
+                miniGlass.setStroke(Math.max(1, dp(0.6f)), 0x7AFFFFFF);
+                iv.setBackground(miniGlass);
+            }
+        } else {
+            iv.setBackground(null);
+        }
     }
 
-    /** Continuous squircle (superellipse n=4.7) with organic continuous corner curvature. */
+    /** Continuous squircle (superellipse n=4.8) matching organic continuous corner curvature. */
     static Path buildSquirclePath(float w, float h) {
         Path p = new Path();
         float cx = w * 0.5f;
         float cy = h * 0.5f;
         float rx = w * 0.494f;
         float ry = h * 0.494f;
-        final int steps = 80;
-        final double exp = 2.0 / 4.7;
+        final int steps = 84;
+        final double exp = 2.0 / 4.8;
         for (int i = 0; i <= steps; i++) {
             double theta = (2.0 * Math.PI * i) / steps;
             double cos = Math.cos(theta);
@@ -189,33 +223,35 @@ final class GlassTheme {
     }
 
     static void attachSpringFeedback(View v) {
-        final OvershootInterpolator spring = new OvershootInterpolator(2.1f);
+        final OvershootInterpolator spring = new OvershootInterpolator(2.0f);
         v.setOnTouchListener((view, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    view.animate().scaleX(0.91f).scaleY(0.91f).setDuration(85).start();
+                    view.animate().scaleX(0.90f).scaleY(0.90f).setDuration(80).start();
                     break;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(230).setInterpolator(spring).start();
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(240).setInterpolator(spring).start();
                     break;
             }
             return false;
         });
     }
 
-    enum GlassKind { FROSTED_CARD, DOCK, PILL, DARK_WIDGET, WEATHER_WIDGET, MODAL }
+    enum GlassKind { FROSTED_CARD, DOCK, PILL, DARK_WIDGET, WEATHER_WIDGET, MODAL, CLEAR_ICON }
 
     /**
-     * Window-aligned frosted glass drawable: projects the exact blurred region of the wallpaper
-     * behind {@code host}, composites a translucent tint + subtle inner lens sheen, and strokes
-     * a crisp specular rim that catches light on both top and bottom edges.
+     * Liquid Glass surface drawable: runs real-time GPU AGSL refraction + chromatic bezel
+     * dispersion + Fresnel specular lighting when available, with a crisp Canvas fallback.
      */
     static final class LiquidGlassDrawable extends Drawable {
         private final View host;
         private final GlassTheme theme;
         private final float radius;
         private final GlassKind kind;
+        private final LiquidGlassShader.Instance agsl;
+
+        // Canvas fallback resources (API 26-32 or system wallpaper mode).
         private final Paint backdropPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final Paint tintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -227,12 +263,88 @@ final class GlassTheme {
         private Bitmap boundBmp;
         private BitmapShader bmpShader;
 
+        private int tintTopArgb, tintBotArgb;
+        private float refractPx, dispPx, blurMix, rimBoost;
+        private boolean useHeavyBlur;
+
         LiquidGlassDrawable(View host, GlassTheme theme, float radius, GlassKind kind) {
             this.host = host;
             this.theme = theme;
             this.radius = radius;
             this.kind = kind;
+            this.agsl = (kind != GlassKind.WEATHER_WIDGET && LiquidGlassShader.isSupported())
+                    ? new LiquidGlassShader.Instance() : null;
             rimPaint.setStyle(Paint.Style.STROKE);
+            configureParams();
+        }
+
+        private void configureParams() {
+            switch (kind) {
+                case DOCK:
+                    tintTopArgb = theme.dark ? 0x26283148 : 0x4EFFFFFF;
+                    tintBotArgb = theme.dark ? 0x32161B2A : 0x3AE2E8F0;
+                    refractPx = theme.dpf(20f);
+                    dispPx = theme.dpf(2.1f);
+                    blurMix = 0.52f;
+                    rimBoost = 0.72f;
+                    useHeavyBlur = false;
+                    break;
+                case PILL:
+                    tintTopArgb = theme.dark ? 0x2A2B354D : 0x56FFFFFF;
+                    tintBotArgb = theme.dark ? 0x341B2133 : 0x44DCE4F0;
+                    refractPx = theme.dpf(18f);
+                    dispPx = theme.dpf(1.9f);
+                    blurMix = 0.42f;
+                    rimBoost = 0.76f;
+                    useHeavyBlur = false;
+                    break;
+                case CLEAR_ICON:
+                    tintTopArgb = theme.dark ? 0x2A323D58 : 0x5CFFFFFF;
+                    tintBotArgb = theme.dark ? 0x381D2436 : 0x46E2E8F0;
+                    refractPx = theme.dpf(14f);
+                    dispPx = theme.dpf(1.6f);
+                    blurMix = 0.36f;
+                    rimBoost = 0.85f;
+                    useHeavyBlur = false;
+                    break;
+                case DARK_WIDGET:
+                    tintTopArgb = 0xD81E2024;
+                    tintBotArgb = 0xE6111215;
+                    refractPx = theme.dpf(12f);
+                    dispPx = theme.dpf(1.1f);
+                    blurMix = 0.92f;
+                    rimBoost = 0.42f;
+                    useHeavyBlur = true;
+                    break;
+                case WEATHER_WIDGET:
+                    tintTopArgb = 0xE84C86C0;
+                    tintBotArgb = 0xF03D6FA6;
+                    refractPx = 0f;
+                    dispPx = 0f;
+                    blurMix = 1f;
+                    rimBoost = 0.55f;
+                    useHeavyBlur = true;
+                    break;
+                case MODAL:
+                    tintTopArgb = theme.dark ? 0xAE1D2335 : 0xC6F4F7FC;
+                    tintBotArgb = theme.dark ? 0xC2131724 : 0xB6E4ECF6;
+                    refractPx = theme.dpf(16f);
+                    dispPx = theme.dpf(1.6f);
+                    blurMix = 0.94f;
+                    rimBoost = 0.65f;
+                    useHeavyBlur = true;
+                    break;
+                case FROSTED_CARD:
+                default:
+                    tintTopArgb = theme.dark ? 0x2A2A344D : 0x50FFFFFF;
+                    tintBotArgb = theme.dark ? 0x361B2234 : 0x3CE2E8F0;
+                    refractPx = theme.dpf(15f);
+                    dispPx = theme.dpf(1.5f);
+                    blurMix = 0.84f;
+                    rimBoost = 0.66f;
+                    useHeavyBlur = true;
+                    break;
+            }
         }
 
         @Override
@@ -244,81 +356,32 @@ final class GlassTheme {
             strokeRect.set(b.left + stroke * 0.5f, b.top + stroke * 0.5f,
                     b.right - stroke * 0.5f, b.bottom - stroke * 0.5f);
 
-            switch (kind) {
-                case DOCK:
-                    tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0x22262E44 : 0x52FFFFFF,
-                            theme.dark ? 0x2C161A28 : 0x3CE2E8F0, Shader.TileMode.CLAMP));
-                    sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x2EFFFFFF, 0x04FFFFFF, 0x1AFFFFFF},
-                            new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
-                    rimPaint.setShader(new LinearGradient(b.left, b.top, b.right * 0.15f, b.bottom,
-                            new int[] {0x9CFFFFFF, 0x28FFFFFF, 0x72FFFFFF},
-                            new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-                    break;
-                case PILL:
-                    tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0x30262E44 : 0x5AFFFFFF,
-                            theme.dark ? 0x3A191F30 : 0x46DCE4F0, Shader.TileMode.CLAMP));
-                    sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            0x26FFFFFF, 0x06FFFFFF, Shader.TileMode.CLAMP));
-                    rimPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x8CFFFFFF, 0x2AFFFFFF, 0x64FFFFFF},
-                            new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-                    break;
-                case DARK_WIDGET:
-                    tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            0xDC1F2024, 0xEA121316, Shader.TileMode.CLAMP));
-                    sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.top + b.height() * 0.45f,
-                            0x18FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
-                    rimPaint.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
-                            new int[] {0x5AFFFFFF, 0x1AFFFFFF, 0x3AFFFFFF},
-                            new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-                    break;
-                case WEATHER_WIDGET:
-                    tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            0xE84C86C0, 0xF03C6FA6, Shader.TileMode.CLAMP));
-                    sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x26FFFFFF, 0x04FFFFFF, 0x22BAE6FD},
-                            new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
-                    rimPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x82E0F2FE, 0x24FFFFFF, 0x72BAE6FD},
-                            new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-                    break;
-                case MODAL:
-                    tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0xB81E2434 : 0xCCF4F7FC,
-                            theme.dark ? 0xCC131722 : 0xBBE5ECF6, Shader.TileMode.CLAMP));
-                    sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.top + b.height() * 0.4f,
-                            0x26FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
-                    rimPaint.setShader(new LinearGradient(b.left, b.top, b.right, b.bottom,
-                            new int[] {0x82FFFFFF, 0x24FFFFFF, 0x56FFFFFF},
-                            new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-                    break;
-                case FROSTED_CARD:
-                default:
-                    // Lighter translucent veil so blurred wallpaper tones show vibrantly inside App Library cards.
-                    tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            theme.dark ? 0x2C28324A : 0x52FFFFFF,
-                            theme.dark ? 0x381A2032 : 0x3EE2E8F0, Shader.TileMode.CLAMP));
-                    sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
-                            new int[] {0x28FFFFFF, 0x04FFFFFF, 0x16FFFFFF},
-                            new float[] {0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
-                    rimPaint.setShader(new LinearGradient(b.left, b.top, b.right * 0.4f, b.bottom,
-                            new int[] {0x88FFFFFF, 0x26FFFFFF, 0x5EFFFFFF},
-                            new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
-                    break;
-            }
+            tintPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
+                    tintTopArgb, tintBotArgb, Shader.TileMode.CLAMP));
+            sheenPaint.setShader(new LinearGradient(b.left, b.top, b.left, b.bottom,
+                    new int[] {0x28FFFFFF, 0x04FFFFFF, 0x18FFFFFF},
+                    new float[] {0f, 0.48f, 1f}, Shader.TileMode.CLAMP));
+            int rimTop = kind == GlassKind.WEATHER_WIDGET ? 0x86E0F2FE : 0x8CFFFFFF;
+            int rimBot = kind == GlassKind.WEATHER_WIDGET ? 0x70BAE6FD : 0x5EFFFFFF;
+            rimPaint.setShader(new LinearGradient(b.left, b.top, b.right * 0.2f, b.bottom,
+                    new int[] {rimTop, 0x22FFFFFF, rimBot},
+                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
         }
 
         @Override
         public void draw(Canvas canvas) {
-            float r = Math.min(radius, Math.min(rect.width(), rect.height()) * 0.5f);
+            float w = rect.width();
+            float h = rect.height();
+            float r = Math.min(radius, Math.min(w, h) * 0.5f);
 
-            // Sample true frosted blurred wallpaper behind this exact view position!
-            Bitmap blur = (kind == GlassKind.DOCK || kind == GlassKind.PILL)
-                    ? LiquidWallpaper.blurred()
-                    : LiquidWallpaper.heavyBlurred();
+            // Fast GPU AGSL path with genuine optical refraction + chromatic bezel dispersion!
+            if (agsl != null && agsl.draw(canvas, host, w, h, theme.screenW, theme.screenH,
+                    r, refractPx, dispPx, blurMix, rimBoost, tintTopArgb, tintBotArgb, useHeavyBlur)) {
+                return;
+            }
+
+            // Fallback Canvas frosted path (for Weather card, system wallpaper, or API 26-32).
+            Bitmap blur = useHeavyBlur ? LiquidWallpaper.heavyBlurred() : LiquidWallpaper.blurred();
             if (blur != null && !blur.isRecycled() && host != null
                     && kind != GlassKind.WEATHER_WIDGET && theme.screenW > 0 && theme.screenH > 0) {
                 if (boundBmp != blur) {
@@ -331,12 +394,12 @@ final class GlassTheme {
                 float sy = (float) theme.screenH / blur.getHeight();
                 shaderMatrix.reset();
                 shaderMatrix.setScale(sx, sy);
-                shaderMatrix.postTranslate(-loc[0], -loc[1]);
+                shaderMatrix.postTranslate(-loc[0] + LiquidGlassShader.parallaxX(),
+                        -loc[1] + LiquidGlassShader.parallaxY());
                 bmpShader.setLocalMatrix(shaderMatrix);
-                backdropPaint.setAlpha(kind == GlassKind.DARK_WIDGET ? 170 : 235);
+                backdropPaint.setAlpha(kind == GlassKind.DARK_WIDGET ? 175 : 235);
                 canvas.drawRoundRect(rect, r, r, backdropPaint);
             }
-
             canvas.drawRoundRect(rect, r, r, tintPaint);
             canvas.drawRoundRect(rect, r, r, sheenPaint);
             canvas.drawRoundRect(strokeRect, r, r, rimPaint);

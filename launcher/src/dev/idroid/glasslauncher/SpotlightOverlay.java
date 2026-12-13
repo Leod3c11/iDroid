@@ -227,7 +227,7 @@ final class SpotlightOverlay extends FrameLayout {
                     cell.setPadding(theme.dp(4), theme.dp(2), theme.dp(4), theme.dp(2));
 
                     ImageView iv = new ImageView(c);
-                    iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), iconSize));
+                    theme.bindIconView(iv, item, item.loadDrawable(pm), iconSize);
                     cell.addView(iv, new LinearLayout.LayoutParams(iconSize, iconSize));
 
                     TextView label = new TextView(c);

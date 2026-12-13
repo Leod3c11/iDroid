@@ -128,6 +128,7 @@ final class AppCatalog {
     private static final String PREFS = "glass_launcher_prefs";
     private static final String KEY_DOCK = "dock_pkgs";
     private static final String KEY_HIDDEN = "hidden_pkgs";
+    private static final String KEY_HOME_ORDER = "home_order_pkgs";
     private static final String KEY_FOLDER_PKGS = "folder_util_pkgs";
     private static final String KEY_FOLDER_INIT = "folder_util_init";
     private static final String KEY_FOLDER_NAME = "folder_util_name";
@@ -240,16 +241,17 @@ final class AppCatalog {
         Set<String> inFolder = folderPackages();
 
         List<AppItem> folderList = new ArrayList<>();
-        List<HomeEntry> out = new ArrayList<>();
-        // Prioritize themed core apps on Page 1 so the first Home screen looks cohesive immediately.
+        Map<String, AppItem> available = new LinkedHashMap<>();
         List<AppItem> priority = new ArrayList<>();
         List<AppItem> rest = new ArrayList<>();
+
         for (AppItem item : allApps) {
             if (dockPkgs.contains(item.pkg) || hidden.contains(item.pkg)) continue;
             if (inFolder.contains(item.pkg)) {
                 folderList.add(item);
                 continue;
             }
+            available.put(item.pkg, item);
             GlassIconPack.Role r = GlassIconPack.detectRole(item.pkg, item.labelLower);
             if (r != GlassIconPack.Role.NONE && r != GlassIconPack.Role.SETTINGS) {
                 priority.add(item);
@@ -257,20 +259,70 @@ final class AppCatalog {
                 rest.add(item);
             }
         }
-        for (AppItem item : priority) out.add(HomeEntry.ofApp(item));
-        // Always include the built-in Glass Settings icon on Page 1 (matching screenshot 1 -> screenshot 5).
         AppItem glassSettings = new AppItem(GlassIconPack.VIRTUAL_SETTINGS_PKG,
                 GlassSettingsActivity.class.getName(),
                 app.getString(R.string.settings_title), Category.UTILITIES);
-        int settingsPos = Math.min(out.size(), 14);
-        out.add(settingsPos, HomeEntry.ofApp(glassSettings));
-        for (AppItem item : rest) out.add(HomeEntry.ofApp(item));
+        available.put(glassSettings.pkg, glassSettings);
 
+        List<AppItem> ordered = new ArrayList<>();
+        Set<String> placed = new HashSet<>();
+        List<String> savedOrder = savedHomeOrder();
+        if (!savedOrder.isEmpty()) {
+            for (String pkg : savedOrder) {
+                AppItem item = available.get(pkg);
+                if (item != null && placed.add(pkg)) ordered.add(item);
+            }
+            for (AppItem item : priority) if (placed.add(item.pkg)) ordered.add(item);
+            if (placed.add(glassSettings.pkg)) ordered.add(Math.min(ordered.size(), 14), glassSettings);
+            for (AppItem item : rest) if (placed.add(item.pkg)) ordered.add(item);
+        } else {
+            ordered.addAll(priority);
+            ordered.add(Math.min(ordered.size(), 14), glassSettings);
+            ordered.addAll(rest);
+        }
+
+        List<HomeEntry> out = new ArrayList<>(ordered.size() + 1);
+        for (AppItem item : ordered) out.add(HomeEntry.ofApp(item));
         if (!folderList.isEmpty()) {
             int pos = Math.min(out.size(), 26);
             out.add(pos, HomeEntry.ofFolder(folderName(), folderList));
         }
         return out;
+    }
+
+    /** Moves {@code draggedPkg} to the slot occupied by {@code targetPkg} and persists custom order. */
+    void reorderHomeApp(String draggedPkg, String targetPkg) {
+        if (draggedPkg == null || targetPkg == null || draggedPkg.equals(targetPkg)) return;
+        List<String> order = new ArrayList<>();
+        for (HomeEntry e : homeEntries()) {
+            if (!e.isFolder() && e.app != null) order.add(e.app.pkg);
+        }
+        int from = order.indexOf(draggedPkg);
+        int to = order.indexOf(targetPkg);
+        if (from < 0 || to < 0 || from == to) return;
+        order.remove(from);
+        order.add(to, draggedPkg);
+        saveHomeOrder(order);
+    }
+
+    private List<String> savedHomeOrder() {
+        String raw = prefs.getString(KEY_HOME_ORDER, "");
+        if (raw == null || raw.isEmpty()) return Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        for (String p : raw.split(",")) {
+            String t = p.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out;
+    }
+
+    private void saveHomeOrder(List<String> pkgs) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < pkgs.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(pkgs.get(i));
+        }
+        prefs.edit().putString(KEY_HOME_ORDER, sb.toString()).apply();
     }
 
     String folderName() {

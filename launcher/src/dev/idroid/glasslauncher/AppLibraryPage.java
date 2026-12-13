@@ -30,7 +30,7 @@ final class AppLibraryPage {
         void onLaunchApp(AppCatalog.AppItem item);
         void onLongPressApp(AppCatalog.AppItem item, View anchor);
         void onOpenSearch();
-        void onOpenCategory(AppCatalog.Category cat, List<AppCatalog.AppItem> items);
+        void onOpenCategory(AppCatalog.Category cat, List<AppCatalog.AppItem> items, View anchor);
     }
 
     private AppLibraryPage() { }
@@ -152,7 +152,7 @@ final class AppLibraryPage {
             fourth = slotView(c, pm, theme, items.get(3), iconSize, cb);
         } else if (items.size() > 4) {
             fourth = buildMiniCluster(c, pm, theme, items.subList(3, Math.min(items.size(), 7)),
-                    iconSize, () -> cb.onOpenCategory(cat, items));
+                    iconSize, () -> cb.onOpenCategory(cat, items, card));
         } else {
             fourth = new View(c);
         }
@@ -163,7 +163,7 @@ final class AppLibraryPage {
 
         card.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            cb.onOpenCategory(cat, items);
+            cb.onOpenCategory(cat, items, card);
         });
         wrap.addView(card, new LinearLayout.LayoutParams(cardSide, cardSide));
 
@@ -188,7 +188,7 @@ final class AppLibraryPage {
         ImageView iv = new ImageView(c);
         iv.setLayoutParams(new LinearLayout.LayoutParams(sizePx, sizePx));
         if (item != null) {
-            iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), sizePx));
+            theme.bindIconView(iv, item, item.loadDrawable(pm), sizePx);
             GlassTheme.attachSpringFeedback(iv);
             iv.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -226,7 +226,7 @@ final class AppLibraryPage {
                 if (col == 1) lp.leftMargin = gap;
                 if (idx < sub.size()) {
                     AppCatalog.AppItem item = sub.get(idx);
-                    iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), mini));
+                    theme.bindIconView(iv, item, item.loadDrawable(pm), mini);
                 }
                 row.addView(iv, lp);
             }

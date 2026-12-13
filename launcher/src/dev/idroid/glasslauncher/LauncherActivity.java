@@ -5,19 +5,21 @@ package dev.idroid.glasslauncher;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.ActivityOptions;
 import android.appwidget.AppWidgetHost;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProviderInfo;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -28,12 +30,15 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Display;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -43,19 +48,19 @@ import android.window.OnBackInvokedDispatcher;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
- * Native Android Home launcher ("Glass Home") crafted for high visual fidelity at 120 Hz:
- * - Procedural Liquid Waves wallpaper with real-time progressive blur on Today & App Library
- *   pages plus window-aligned frosted glass refraction inside every card, folder, pill & Dock.
- * - Page 0 (Today): dark Calendar + sky-blue Weather cards, editorial Today Overview card,
- *   and hosted native Android AppWidgets.
- * - Pages 1..N (Home): square 1:1 top widgets with captions below, 4-column squircle app grid,
- *   3×3 frosted Utilities folder, jiggle Edit mode, morphing Search pill ↔ page dots, and a
- *   luminous liquid-lens floating Dock.
- * - Last Page: categorized App Library with frosted square 2×2 cards and glass overlays.
+ * Native 120 Hz Liquid Glass Home Launcher ("Glass Home"):
+ * - Live GPU AGSL Liquid Glass refraction, chromatic bezel dispersion, and TiltSensor-driven
+ *   specular rim lighting + subtle 3D silk wallpaper parallax.
+ * - Interactive finger-tracked pull-down Spotlight search with continuous backdrop blur & zoom.
+ * - Clip-reveal app launch transitions + spring Home return zoom settle.
+ * - In-place lifted Context Menus, icon-rect zoom-morph Folders & App Library Categories,
+ *   frosted Edit-mode `−` removal badges, drag-and-drop icon reordering, and live floating
+ *   Customize sheet (Default / Dark / Clear Glass / Tinted + Hue Swatches + Wallpapers).
  */
-public final class LauncherActivity extends Activity {
+public final class LauncherActivity extends Activity implements GlassWidgets.PromptHost {
     private static final int APPWIDGET_HOST_ID = 0x474C4153;
     private static final int REQ_PICK_WIDGET = 101;
     private static final int REQ_BIND_WIDGET = 102;
@@ -65,6 +70,7 @@ public final class LauncherActivity extends Activity {
     private GlassTheme theme;
     private AppWidgetManager widgetManager;
     private AppWidgetHost widgetHost;
+    private TiltSensor tiltSensor;
 
     private FrameLayout root;
     private ImageView sharpWallpaperView;
@@ -86,6 +92,7 @@ public final class LauncherActivity extends Activity {
     private final List<GlassWidgets.CalendarDayWidgetView> calendarViews = new ArrayList<>();
     private final List<LiveIconRef> liveIcons = new ArrayList<>();
     private final List<View> jiggleTargets = new ArrayList<>();
+    private final List<View> minusBadges = new ArrayList<>();
     private final List<ObjectAnimator> jiggleAnims = new ArrayList<>();
 
     private int topInset;
@@ -93,12 +100,18 @@ public final class LauncherActivity extends Activity {
     private int homeStartPage = 1;
     private int libraryPage = 2;
     private boolean editMode;
+    private boolean customizeOpen;
     private boolean receiversRegistered;
     private boolean paused;
+    private boolean launchedExternal;
+    private float scrollParallaxX;
+    private float tiltParallaxX, tiltParallaxY;
+
     private int lastWallpaperPreset = -1;
     private int lastGlassStyle = -1;
     private boolean lastIconTheme = true;
     private int lastIconStyle = -1;
+    private int lastIconTint = 0;
     private int lastCols = -1;
     private boolean lastLabels = true;
     private int lastWidgetPreset = -1;
@@ -154,18 +167,32 @@ public final class LauncherActivity extends Activity {
         catalog.reload();
         widgetManager = AppWidgetManager.getInstance(this);
         widgetHost = new AppWidgetHost(this, APPWIDGET_HOST_ID);
+        tiltSensor = new TiltSensor(this, (tx, ty, lx, ly) -> {
+            LiquidGlassShader.setLightDirection(lx, ly);
+            if (theme != null) {
+                tiltParallaxX = -tx * theme.dpf(9f);
+                tiltParallaxY = -ty * theme.dpf(7f);
+                syncWallpaperTransform();
+                theme.invalidateGlassSurfaces();
+            }
+        });
 
         root = new FrameLayout(this);
         root.setClipChildren(false);
         root.setClipToPadding(false);
 
+        // Oversized slightly (scale 1.07x) so parallax never exposes black screen edges!
         sharpWallpaperView = new ImageView(this);
         sharpWallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        sharpWallpaperView.setScaleX(1.07f);
+        sharpWallpaperView.setScaleY(1.07f);
         root.addView(sharpWallpaperView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         blurredWallpaperView = new ImageView(this);
         blurredWallpaperView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        blurredWallpaperView.setScaleX(1.07f);
+        blurredWallpaperView.setScaleY(1.07f);
         blurredWallpaperView.setAlpha(0f);
         root.addView(blurredWallpaperView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -217,6 +244,7 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (tiltSensor != null) tiltSensor.start();
         if (paused) {
             paused = false;
             if (settingsChanged()) {
@@ -224,12 +252,17 @@ public final class LauncherActivity extends Activity {
             } else {
                 refreshLiveWidgets();
             }
+            if (launchedExternal) {
+                launchedExternal = false;
+                playReturnHomeAnimation();
+            }
         }
     }
 
     @Override
     protected void onPause() {
         paused = true;
+        if (tiltSensor != null) tiltSensor.stop();
         super.onPause();
     }
 
@@ -244,6 +277,7 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (customizeOpen) dismissOverlay();
         if (editMode) setEditMode(false);
         if (activeOverlay != null) dismissOverlay();
         if (spotlight != null) dismissSpotlight();
@@ -274,11 +308,35 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    /** Crisp SpringBoard-style settle animation when returning Home from an app. */
+    private void playReturnHomeAnimation() {
+        if (workspaceLayer == null) return;
+        workspaceLayer.setScaleX(1.065f);
+        workspaceLayer.setScaleY(1.065f);
+        workspaceLayer.setAlpha(0.82f);
+        workspaceLayer.animate()
+                .scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(270)
+                .setInterpolator(new DecelerateInterpolator(2.3f))
+                .start();
+    }
+
+    private void syncWallpaperTransform() {
+        float px = scrollParallaxX + tiltParallaxX;
+        float py = tiltParallaxY;
+        sharpWallpaperView.setTranslationX(px);
+        sharpWallpaperView.setTranslationY(py);
+        blurredWallpaperView.setTranslationX(px);
+        blurredWallpaperView.setTranslationY(py);
+        LiquidGlassShader.setParallax(px, py);
+    }
+
     private boolean settingsChanged() {
         return catalog.wallpaperPreset() != lastWallpaperPreset
                 || catalog.glassStyle() != lastGlassStyle
                 || catalog.iconThemeEnabled() != lastIconTheme
                 || catalog.iconStyle() != lastIconStyle
+                || catalog.iconTint() != lastIconTint
                 || catalog.gridColumns() != lastCols
                 || catalog.showLabels() != lastLabels
                 || catalog.homeWidgetPreset() != lastWidgetPreset
@@ -290,6 +348,7 @@ public final class LauncherActivity extends Activity {
         lastGlassStyle = catalog.glassStyle();
         lastIconTheme = catalog.iconThemeEnabled();
         lastIconStyle = catalog.iconStyle();
+        lastIconTint = catalog.iconTint();
         lastCols = catalog.gridColumns();
         lastLabels = catalog.showLabels();
         lastWidgetPreset = catalog.homeWidgetPreset();
@@ -337,6 +396,18 @@ public final class LauncherActivity extends Activity {
             attrs.preferredRefreshRate = bestHz;
         }
         getWindow().setAttributes(attrs);
+    }
+
+    private void updateStatusBarAppearance() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController ctrl = getWindow().getInsetsController();
+            if (ctrl != null) {
+                boolean lightBg = catalog.wallpaperPreset() == LiquidWallpaper.WP_SILVER && !theme.dark;
+                ctrl.setSystemBarsAppearance(
+                        lightBg ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+            }
+        }
     }
 
     private void registerReceivers() {
@@ -390,17 +461,20 @@ public final class LauncherActivity extends Activity {
 
     private void rebuildUi(int targetPage) {
         stopJiggle();
-        editMode = false;
+        boolean preserveEdit = editMode && customizeOpen;
+        if (!preserveEdit) editMode = false;
         snapshotSettings();
         theme = new GlassTheme(this, catalog.glassStyle(),
                 catalog.iconThemeEnabled(), catalog.iconStyle(), catalog.iconTint());
         applyWallpaper();
+        updateStatusBarAppearance();
 
         batteryViews.clear();
         overviewViews.clear();
         calendarViews.clear();
         liveIcons.clear();
         jiggleTargets.clear();
+        minusBadges.clear();
         workspaceLayer.removeAllViews();
 
         int dockReserve = theme.dp(140) + bottomInset;
@@ -410,7 +484,7 @@ public final class LauncherActivity extends Activity {
             @Override
             public void onPageChanged(int page) {
                 updateBottomChrome(page);
-                updateBackdropBlur(page);
+                updateBackdropAndParallax(page);
                 if (page >= homeStartPage && page < libraryPage) {
                     setPillMode(true);
                     handler.removeCallbacks(revertToSearchPill);
@@ -420,19 +494,36 @@ public final class LauncherActivity extends Activity {
 
             @Override
             public void onScrollFraction(float pagePosition) {
-                updateBackdropBlur(pagePosition);
+                updateBackdropAndParallax(pagePosition);
             }
 
             @Override
-            public void onPullDownSearch() {
-                if (!editMode) openSpotlight();
+            public void onPullProgress(float fraction) {
+                if (editMode || activeOverlay != null) return;
+                float s = 1f - fraction * 0.048f;
+                workspaceLayer.setScaleX(s);
+                workspaceLayer.setScaleY(s);
+                workspaceLayer.setTranslationY(fraction * theme.dp(18));
+                GlassTheme.applyBackdropBlur(workspaceLayer, fraction * theme.dpf(22));
+            }
+
+            @Override
+            public void onPullRelease(boolean commitOpen) {
+                if (editMode || activeOverlay != null) return;
+                workspaceLayer.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(220)
+                        .setInterpolator(new DecelerateInterpolator(2.0f)).start();
+                if (commitOpen) {
+                    openSpotlight();
+                } else {
+                    GlassTheme.applyBackdropBlur(workspaceLayer, 0f);
+                }
             }
         });
 
-        // Page 0: Today / Widgets page (matching reference screenshot 4).
+        // Page 0: Today / Widgets page.
         workspace.addView(buildTodayPage(bottomInset + theme.dp(32)));
 
-        // Pages 1..K: Home Screen pages (matching reference screenshots 1 & 2).
+        // Pages 1..K: Home Screen pages.
         homeStartPage = 1;
         List<AppCatalog.HomeEntry> entries = catalog.homeEntries();
         int cols = catalog.gridColumns();
@@ -452,16 +543,16 @@ public final class LauncherActivity extends Activity {
             cursor = end;
         }
 
-        // Last page: App Library (matching reference screenshot 3).
+        // Last page: App Library.
         libraryPage = workspace.getChildCount();
         workspace.addView(AppLibraryPage.build(this, theme, catalog, topInset, bottomInset + theme.dp(24),
                 new AppLibraryPage.Callbacks() {
-                    @Override public void onLaunchApp(AppCatalog.AppItem item) { launchApp(item); }
-                    @Override public void onLongPressApp(AppCatalog.AppItem item, View anchor) { showAppContextMenu(item); }
+                    @Override public void onLaunchApp(AppCatalog.AppItem item) { launchApp(item, null); }
+                    @Override public void onLongPressApp(AppCatalog.AppItem item, View anchor) { showAppContextMenu(item, anchor); }
                     @Override public void onOpenSearch() { openSpotlight(); }
                     @Override
-                    public void onOpenCategory(AppCatalog.Category cat, List<AppCatalog.AppItem> items) {
-                        openGlassFolder(getString(cat.labelRes), items, false);
+                    public void onOpenCategory(AppCatalog.Category cat, List<AppCatalog.AppItem> items, View anchor) {
+                        openGlassFolder(getString(cat.labelRes), items, false, rectOf(anchor));
                     }
                 }));
 
@@ -469,7 +560,7 @@ public final class LauncherActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         editBar = buildEditBar();
-        editBar.setVisibility(View.GONE);
+        editBar.setVisibility(preserveEdit ? View.VISIBLE : View.GONE);
         workspaceLayer.addView(editBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
@@ -480,21 +571,20 @@ public final class LauncherActivity extends Activity {
 
         centerPillHost = new FrameLayout(this);
 
-        // Delicate frosted Search pill with crisp vector search glyph (matching screenshots 1 & 2).
         searchPill = new LinearLayout(this);
         searchPill.setOrientation(LinearLayout.HORIZONTAL);
         searchPill.setGravity(Gravity.CENTER);
-        searchPill.setPadding(theme.dp(13), theme.dp(5), theme.dp(14), theme.dp(5));
+        searchPill.setPadding(theme.dp(14), theme.dp(6), theme.dp(15), theme.dp(6));
         searchPill.setBackground(theme.pillDrawable(searchPill));
         ImageView mag = new ImageView(this);
         int magPx = theme.dp(13);
-        mag.setImageDrawable(GlassGlyphs.icon(GlassGlyphs.Glyph.SEARCH, 0xCCFFFFFF, magPx));
+        mag.setImageDrawable(GlassGlyphs.icon(GlassGlyphs.Glyph.SEARCH, 0xD0FFFFFF, magPx));
         searchPill.addView(mag, new LinearLayout.LayoutParams(magPx, magPx));
         TextView searchLbl = new TextView(this);
         searchLbl.setText(R.string.search_pill);
         searchLbl.setTextSize(12);
         searchLbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        searchLbl.setTextColor(0xD6FFFFFF);
+        searchLbl.setTextColor(0xDCFFFFFF);
         LinearLayout.LayoutParams sllp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sllp.leftMargin = theme.dp(5);
@@ -532,7 +622,8 @@ public final class LauncherActivity extends Activity {
         int clamped = Math.max(0, Math.min(targetPage, workspace.getPageCount() - 1));
         workspace.setPage(clamped, false);
         updateBottomChrome(clamped);
-        updateBackdropBlur(clamped);
+        updateBackdropAndParallax(clamped);
+        if (preserveEdit) setEditMode(true);
     }
 
     private FrameLayout buildEditBar() {
@@ -573,15 +664,21 @@ public final class LauncherActivity extends Activity {
         return bar;
     }
 
-    private void updateBackdropBlur(float pagePosition) {
-        if (blurredWallpaperView.getVisibility() != View.VISIBLE) return;
-        float blurAmount = 0f;
-        if (pagePosition < homeStartPage) {
-            blurAmount = Math.min(1f, homeStartPage - pagePosition);
-        } else if (pagePosition > libraryPage - 1) {
-            blurAmount = Math.min(1f, pagePosition - (libraryPage - 1));
+    private void updateBackdropAndParallax(float pagePosition) {
+        if (blurredWallpaperView.getVisibility() == View.VISIBLE) {
+            float blurAmount = 0f;
+            if (pagePosition < homeStartPage) {
+                blurAmount = Math.min(1f, homeStartPage - pagePosition);
+            } else if (pagePosition > libraryPage - 1) {
+                blurAmount = Math.min(1f, pagePosition - (libraryPage - 1));
+            }
+            blurredWallpaperView.setAlpha(blurAmount);
         }
-        blurredWallpaperView.setAlpha(blurAmount);
+        int totalPages = Math.max(1, workspace.getPageCount() - 1);
+        float norm = (pagePosition / totalPages) - 0.5f; // -0.5 .. +0.5
+        scrollParallaxX = -norm * theme.dpf(26f);
+        syncWallpaperTransform();
+        theme.invalidateGlassSurfaces();
     }
 
     private void setPillMode(boolean showDots) {
@@ -597,8 +694,8 @@ public final class LauncherActivity extends Activity {
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        int side = theme.dp(20);
-        int gap = theme.dp(18);
+        int side = theme.dp(22);
+        int gap = theme.dp(20);
         int cardSide = Math.max(theme.dp(146), (theme.screenW - side * 2 - gap) / 2);
         body.setPadding(side, topInset + theme.dp(14), side, bottomPad);
 
@@ -609,14 +706,14 @@ public final class LauncherActivity extends Activity {
         calendarViews.add(cal);
         topPair.addView(cal, new LinearLayout.LayoutParams(0, cardSide, 1));
 
-        GlassWidgets.WeatherWidgetView wx = new GlassWidgets.WeatherWidgetView(this, theme, catalog);
+        GlassWidgets.WeatherWidgetView wx = new GlassWidgets.WeatherWidgetView(this, theme, catalog, this);
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, cardSide, 1);
         wlp.leftMargin = gap;
         topPair.addView(wx, wlp);
         body.addView(topPair, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        GlassWidgets.TodayOverviewCardView overview = new GlassWidgets.TodayOverviewCardView(this, theme, catalog);
+        GlassWidgets.TodayOverviewCardView overview = new GlassWidgets.TodayOverviewCardView(this, theme, catalog, this);
         overviewViews.add(overview);
         LinearLayout.LayoutParams ovlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -697,14 +794,14 @@ public final class LauncherActivity extends Activity {
 
         card.setOnLongClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            new AlertDialog.Builder(this)
-                    .setTitle(info.loadLabel(getPackageManager()))
-                    .setItems(new String[] {getString(R.string.widget_remove_android)}, (d, w) -> {
-                        widgetHost.deleteAppWidgetId(widgetId);
-                        catalog.removeAndroidWidgetId(widgetId);
-                        rebuildUi(0);
-                    })
-                    .show();
+            List<GlassOverlays.Action> acts = new ArrayList<>();
+            acts.add(new GlassOverlays.Action(getString(R.string.widget_remove_android),
+                    GlassGlyphs.Glyph.TRASH, true, () -> {
+                widgetHost.deleteAppWidgetId(widgetId);
+                catalog.removeAndroidWidgetId(widgetId);
+                rebuildUi(0);
+            }));
+            showGlassOverlay(GlassOverlays.buildEditDropdown(this, theme, topInset, acts, this::dismissOverlay), true);
             return true;
         });
         return card;
@@ -713,7 +810,9 @@ public final class LauncherActivity extends Activity {
     private View buildHomePage(List<AppCatalog.HomeEntry> entries, int cols, int widgetPreset, int bottomPad) {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        int side = theme.dp(20);
+        page.setClipChildren(false);
+        page.setClipToPadding(false);
+        int side = theme.dp(22);
         page.setPadding(side, topInset + theme.dp(14), side, bottomPad);
         page.setOnLongClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -725,11 +824,13 @@ public final class LauncherActivity extends Activity {
         });
 
         if (widgetPreset != AppCatalog.WIDGET_PRESET_NONE) {
-            int gap = theme.dp(18);
-            int cardSide = Math.max(theme.dp(144), (theme.screenW - side * 2 - gap) / 2);
+            int gap = theme.dp(20);
+            int cardSide = Math.max(theme.dp(146), (theme.screenW - side * 2 - gap) / 2);
 
             LinearLayout topRow = new LinearLayout(this);
             topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setClipChildren(false);
+            topRow.setClipToPadding(false);
             LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             trlp.bottomMargin = theme.dp(14);
@@ -747,7 +848,7 @@ public final class LauncherActivity extends Activity {
                 rightWidget = bat;
                 rightCaptionRes = R.string.widget_battery;
             } else {
-                leftWidget = new GlassWidgets.WeatherWidgetView(this, theme, catalog);
+                leftWidget = new GlassWidgets.WeatherWidgetView(this, theme, catalog, this);
                 leftCaptionRes = R.string.widget_weather;
                 GlassWidgets.CalendarDayWidgetView cal = new GlassWidgets.CalendarDayWidgetView(this, theme);
                 calendarViews.add(cal);
@@ -768,20 +869,23 @@ public final class LauncherActivity extends Activity {
 
         PackageManager pm = getPackageManager();
         boolean showLabels = catalog.showLabels();
-        int iconSize = theme.dp(cols == 5 ? 54 : 62);
+        // Slightly larger icons in "Large / No Labels" mode just like iOS Large Icons!
+        int iconSize = theme.dp(cols == 5 ? (showLabels ? 54 : 58) : (showLabels ? 62 : 68));
         int totalRows = widgetPreset == AppCatalog.WIDGET_PRESET_NONE ? 6 : 4;
 
         for (int r = 0; r < totalRows; r++) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
             for (int c = 0; c < cols; c++) {
                 int idx = r * cols + c;
                 if (idx < entries.size()) {
                     AppCatalog.HomeEntry entry = entries.get(idx);
                     View cell = entry.isFolder()
                             ? buildFolderCell(pm, entry.folderName, entry.folderItems, iconSize, showLabels)
-                            : buildIconCell(pm, entry.app, iconSize, showLabels);
+                            : buildIconCell(pm, entry.app, iconSize, showLabels, true);
                     jiggleTargets.add(cell);
                     row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
                 } else {
@@ -806,7 +910,7 @@ public final class LauncherActivity extends Activity {
             cap.setText(captionRes);
             cap.setTextSize(12);
             cap.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            cap.setTextColor(0xF0FFFFFF);
+            cap.setTextColor(0xF2FFFFFF);
             cap.setShadowLayer(4f, 0f, 1.5f, 0x80000000);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -849,7 +953,7 @@ public final class LauncherActivity extends Activity {
                 if (col > 0) ilp.leftMargin = gap;
                 if (idx < items.size()) {
                     AppCatalog.AppItem item = items.get(idx);
-                    iv.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), mini));
+                    theme.bindIconView(iv, item, item.loadDrawable(pm), mini);
                 }
                 row.addView(iv, ilp);
             }
@@ -876,7 +980,7 @@ public final class LauncherActivity extends Activity {
         GlassTheme.attachSpringFeedback(cell);
         cell.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            openGlassFolder(name, items, true);
+            openGlassFolder(name, items, true, rectOf(box));
         });
         return cell;
     }
@@ -887,32 +991,64 @@ public final class LauncherActivity extends Activity {
         dock.setGravity(Gravity.CENTER);
         dock.setBackground(theme.dockDrawable(dock, 34));
         int hPad = theme.dp(14);
-        int vPad = theme.dp(14);
+        int vPad = theme.dp(15);
         dock.setPadding(hPad, vPad, hPad, vPad);
 
         PackageManager pm = getPackageManager();
-        int iconSize = theme.dp(61);
+        int iconSize = theme.dp(62);
         for (AppCatalog.AppItem item : catalog.dockItems()) {
-            View cell = buildIconCell(pm, item, iconSize, false);
+            View cell = buildIconCell(pm, item, iconSize, false, false);
             jiggleTargets.add(cell);
             dock.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
         return dock;
     }
 
-    private View buildIconCell(PackageManager pm, AppCatalog.AppItem item, int iconSize, boolean showLabel) {
+    private View buildIconCell(PackageManager pm, AppCatalog.AppItem item, int iconSize,
+                               boolean showLabel, boolean allowReorder) {
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setPadding(theme.dp(2), theme.dp(2), theme.dp(2), theme.dp(2));
+        cell.setClipChildren(false);
+        cell.setClipToPadding(false);
+
+        FrameLayout iconWrap = new FrameLayout(this);
+        iconWrap.setClipChildren(false);
 
         ImageView icon = new ImageView(this);
-        icon.setImageBitmap(theme.renderThemedIcon(item, item.loadDrawable(pm), iconSize));
+        theme.bindIconView(icon, item, item.loadDrawable(pm), iconSize);
         if (theme.iconThemeEnabled
                 && GlassIconPack.detectRole(item.pkg, item.labelLower) == GlassIconPack.Role.CLOCK) {
             liveIcons.add(new LiveIconRef(icon, item, iconSize));
         }
-        cell.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+        iconWrap.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize));
+
+        // Frosted circular minus badge visible only during Edit/Jiggle mode.
+        boolean isVirtual = GlassIconPack.VIRTUAL_SETTINGS_PKG.equals(item.pkg);
+        if (allowReorder && !isVirtual) {
+            FrameLayout minus = new FrameLayout(this);
+            GradientDrawable mb = new GradientDrawable();
+            mb.setShape(GradientDrawable.OVAL);
+            mb.setColor(0xD8D4D8E2);
+            minus.setBackground(mb);
+            View dash = new View(this);
+            dash.setBackgroundColor(0xFF1C1E24);
+            minus.addView(dash, new FrameLayout.LayoutParams(theme.dp(10), theme.dp(2), Gravity.CENTER));
+            minus.setVisibility(editMode ? View.VISIBLE : View.GONE);
+            minus.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                catalog.setHidden(item.pkg, true);
+                rebuildUi(workspace.getCurrentPage());
+            });
+            FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(theme.dp(21), theme.dp(21), Gravity.TOP | Gravity.START);
+            mlp.leftMargin = -theme.dp(4);
+            mlp.topMargin = -theme.dp(4);
+            iconWrap.addView(minus, mlp);
+            minusBadges.add(minus);
+        }
+
+        cell.addView(iconWrap, new LinearLayout.LayoutParams(iconSize, iconSize));
 
         if (showLabel) {
             TextView lbl = new TextView(this);
@@ -933,14 +1069,51 @@ public final class LauncherActivity extends Activity {
         GlassTheme.attachSpringFeedback(cell);
         cell.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            if (editMode && !GlassIconPack.VIRTUAL_SETTINGS_PKG.equals(item.pkg)) showAppContextMenu(item);
-            else launchApp(item);
+            if (editMode) {
+                if (!isVirtual) showAppContextMenu(item, icon);
+            } else {
+                launchApp(item, icon);
+            }
         });
-        if (!GlassIconPack.VIRTUAL_SETTINGS_PKG.equals(item.pkg)) {
-            cell.setOnLongClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                showAppContextMenu(item);
+        cell.setOnLongClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            if (editMode && allowReorder) {
+                ClipData clip = ClipData.newPlainText("app_pkg", item.pkg);
+                View.DragShadowBuilder shadow = new View.DragShadowBuilder(icon);
+                v.startDragAndDrop(clip, shadow, item.pkg, 0);
                 return true;
+            }
+            if (!isVirtual) {
+                showAppContextMenu(item, icon);
+                return true;
+            }
+            return false;
+        });
+
+        if (allowReorder) {
+            cell.setOnDragListener((v, ev) -> {
+                switch (ev.getAction()) {
+                    case DragEvent.ACTION_DRAG_ENTERED:
+                        v.animate().scaleX(1.10f).scaleY(1.10f).setDuration(110).start();
+                        return true;
+                    case DragEvent.ACTION_DRAG_EXITED:
+                    case DragEvent.ACTION_DRAG_ENDED:
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(130).start();
+                        return true;
+                    case DragEvent.ACTION_DROP:
+                        Object state = ev.getLocalState();
+                        if (state instanceof String) {
+                            String draggedPkg = (String) state;
+                            if (!draggedPkg.equals(item.pkg)) {
+                                catalog.reorderHomeApp(draggedPkg, item.pkg);
+                                rebuildUi(workspace.getCurrentPage());
+                                setEditMode(true);
+                            }
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
             });
         }
         return cell;
@@ -978,6 +1151,7 @@ public final class LauncherActivity extends Activity {
     private void setEditMode(boolean enabled) {
         editMode = enabled;
         if (editBar != null) editBar.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        for (View badge : minusBadges) badge.setVisibility(enabled ? View.VISIBLE : View.GONE);
         if (enabled) startJiggle();
         else stopJiggle();
     }
@@ -986,9 +1160,9 @@ public final class LauncherActivity extends Activity {
         stopJiggle();
         for (int i = 0; i < jiggleTargets.size(); i++) {
             View v = jiggleTargets.get(i);
-            float deg = (i % 2 == 0) ? 1.7f : -1.7f;
+            float deg = (i % 2 == 0) ? 1.65f : -1.65f;
             ObjectAnimator anim = ObjectAnimator.ofFloat(v, View.ROTATION, -deg, deg);
-            anim.setDuration(140 + (i % 3) * 18L);
+            anim.setDuration(135 + (i % 3) * 18L);
             anim.setRepeatCount(ValueAnimator.INFINITE);
             anim.setRepeatMode(ValueAnimator.REVERSE);
             anim.start();
@@ -1002,15 +1176,32 @@ public final class LauncherActivity extends Activity {
         for (View v : jiggleTargets) v.setRotation(0f);
     }
 
-    private void launchApp(AppCatalog.AppItem item) {
+    private void launchApp(AppCatalog.AppItem item, View iconAnchor) {
         if (GlassIconPack.VIRTUAL_SETTINGS_PKG.equals(item.pkg)) {
             openSettings();
             return;
         }
         catalog.recordLaunch(item.pkg);
+        launchedExternal = true;
+        Intent intent = item.launchIntent();
         try {
-            startActivity(item.launchIntent());
-        } catch (ActivityNotFoundException | SecurityException ignored) { }
+            if (iconAnchor != null && iconAnchor.getWidth() > 0 && iconAnchor.getHeight() > 0) {
+                ActivityOptions opts = ActivityOptions.makeClipRevealAnimation(
+                        iconAnchor, 0, 0, iconAnchor.getWidth(), iconAnchor.getHeight());
+                startActivity(intent, opts.toBundle());
+            } else {
+                startActivity(intent);
+            }
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            launchedExternal = false;
+        }
+    }
+
+    private Rect rectOf(View v) {
+        if (v == null || v.getWidth() <= 0) return null;
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        return new Rect(loc[0], loc[1], loc[0] + v.getWidth(), loc[1] + v.getHeight());
     }
 
     private void showGlassOverlay(View overlay, boolean blurBehind) {
@@ -1022,6 +1213,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void dismissOverlay() {
+        customizeOpen = false;
         if (activeOverlay == null) return;
         View closing = activeOverlay;
         activeOverlay = null;
@@ -1029,12 +1221,23 @@ public final class LauncherActivity extends Activity {
         closing.animate().alpha(0f).setDuration(130).withEndAction(() -> root.removeView(closing)).start();
     }
 
-    private void showAppContextMenu(AppCatalog.AppItem item) {
+    @Override
+    public void showTextPrompt(String title, String initial, String hint, boolean multiline,
+                               Consumer<String> onSave) {
+        View sheet = GlassOverlays.buildTextPromptSheet(this, theme, title, initial, hint, multiline,
+                onSave, this::dismissOverlay);
+        showGlassOverlay(sheet, true);
+    }
+
+    private void showAppContextMenu(AppCatalog.AppItem item, View anchor) {
         boolean inDock = catalog.isInDock(item.pkg);
         boolean hidden = catalog.isHidden(item.pkg);
         boolean inFolder = catalog.isInFolder(item.pkg);
 
         List<GlassOverlays.Action> actions = new ArrayList<>();
+        actions.add(new GlassOverlays.Action(getString(R.string.edit_button), GlassGlyphs.Glyph.GRID, false, () -> {
+            setEditMode(true);
+        }));
         actions.add(new GlassOverlays.Action(
                 getString(inDock ? R.string.menu_unpin_dock : R.string.menu_pin_dock),
                 inDock ? GlassGlyphs.Glyph.UNPIN : GlassGlyphs.Glyph.PIN, false, () -> {
@@ -1066,16 +1269,18 @@ public final class LauncherActivity extends Activity {
             try { startActivity(del); } catch (ActivityNotFoundException ignored) { }
         }));
 
-        showGlassOverlay(GlassOverlays.buildContextMenu(this, theme, item, actions, this::dismissOverlay), true);
+        showGlassOverlay(GlassOverlays.buildContextMenu(
+                this, theme, item, rectOf(anchor), actions, this::dismissOverlay), true);
     }
 
-    private void openGlassFolder(String title, List<AppCatalog.AppItem> items, boolean editableTitle) {
-        View overlay = GlassOverlays.buildFolderOverlay(this, theme, title, items, editableTitle,
+    private void openGlassFolder(String title, List<AppCatalog.AppItem> items, boolean editableTitle,
+                                 Rect originRect) {
+        View overlay = GlassOverlays.buildFolderOverlay(this, theme, title, items, editableTitle, originRect,
                 new AppLibraryPage.Callbacks() {
-                    @Override public void onLaunchApp(AppCatalog.AppItem item) { launchApp(item); }
-                    @Override public void onLongPressApp(AppCatalog.AppItem item, View anchor) { showAppContextMenu(item); }
+                    @Override public void onLaunchApp(AppCatalog.AppItem item) { launchApp(item, null); }
+                    @Override public void onLongPressApp(AppCatalog.AppItem item, View anchor) { showAppContextMenu(item, anchor); }
                     @Override public void onOpenSearch() { openSpotlight(); }
-                    @Override public void onOpenCategory(AppCatalog.Category cat, List<AppCatalog.AppItem> list) { }
+                    @Override public void onOpenCategory(AppCatalog.Category cat, List<AppCatalog.AppItem> list, View anchor) { }
                 },
                 newName -> {
                     catalog.setFolderName(newName);
@@ -1091,10 +1296,8 @@ public final class LauncherActivity extends Activity {
             setEditMode(false);
             launchWidgetPicker();
         }));
-        actions.add(new GlassOverlays.Action(getString(R.string.edit_customize), GlassGlyphs.Glyph.CUSTOMIZE, false, () -> {
-            setEditMode(false);
-            openSettings();
-        }));
+        actions.add(new GlassOverlays.Action(getString(R.string.edit_customize), GlassGlyphs.Glyph.CUSTOMIZE, false,
+                this::openCustomizeSheet));
         actions.add(new GlassOverlays.Action(getString(R.string.edit_settings), GlassGlyphs.Glyph.SETTINGS, false, () -> {
             setEditMode(false);
             openSettings();
@@ -1102,19 +1305,40 @@ public final class LauncherActivity extends Activity {
         showGlassOverlay(GlassOverlays.buildEditDropdown(this, theme, topInset, actions, this::dismissOverlay), false);
     }
 
+    private void openCustomizeSheet() {
+        customizeOpen = true;
+        View sheet = GlassOverlays.buildCustomizeSheet(this, theme, catalog, bottomInset, () -> {
+            int curPage = workspace != null ? workspace.getCurrentPage() : homeStartPage;
+            rebuildUi(curPage);
+            openCustomizeSheet();
+        }, () -> {
+            customizeOpen = false;
+            dismissOverlay();
+            setEditMode(false);
+        });
+        // No heavy blur behind so the user sees live icons, widgets & wallpaper transform in real time!
+        dismissOverlay();
+        customizeOpen = true;
+        activeOverlay = sheet;
+        root.addView(sheet, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
     private void openSpotlight() {
         if (spotlight != null) return;
         dismissOverlay();
-        GlassTheme.applyBackdropBlur(workspaceLayer, theme.dpf(20));
+        GlassTheme.applyBackdropBlur(workspaceLayer, theme.dpf(22));
         spotlight = new SpotlightOverlay(this, theme, catalog, topInset, bottomInset,
                 new SpotlightOverlay.Callbacks() {
-                    @Override public void onLaunch(AppCatalog.AppItem item) { launchApp(item); }
+                    @Override public void onLaunch(AppCatalog.AppItem item) { launchApp(item, null); }
                     @Override public void onDismiss() { dismissSpotlight(); }
                 });
         spotlight.setAlpha(0f);
+        spotlight.setTranslationY(-theme.dp(24));
         root.addView(spotlight, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        spotlight.animate().alpha(1f).setDuration(160).start();
+        spotlight.animate().alpha(1f).translationY(0f).setDuration(200)
+                .setInterpolator(new DecelerateInterpolator(2.0f)).start();
         spotlight.focusKeyboard();
     }
 
@@ -1123,7 +1347,8 @@ public final class LauncherActivity extends Activity {
         SpotlightOverlay closing = spotlight;
         spotlight = null;
         if (activeOverlay == null) GlassTheme.applyBackdropBlur(workspaceLayer, 0f);
-        closing.animate().alpha(0f).setDuration(140).withEndAction(() -> root.removeView(closing)).start();
+        closing.animate().alpha(0f).translationY(-theme.dp(18)).setDuration(150)
+                .withEndAction(() -> root.removeView(closing)).start();
     }
 
     private void openSettings() {

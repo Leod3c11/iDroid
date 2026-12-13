@@ -3,7 +3,6 @@
 package dev.idroid.glasslauncher;
 
 import android.app.ActivityManager;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -28,7 +27,6 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -61,10 +59,14 @@ final class GlassWidgets {
 
     private GlassWidgets() { }
 
+    interface PromptHost {
+        void showTextPrompt(String title, String initial, String hint, boolean multiline,
+                            java.util.function.Consumer<String> onSave);
+    }
+
     /** Square sky-blue glass Weather widget with live Open-Meteo lookup (no API key). */
     static final class WeatherWidgetView extends LinearLayout {
         private final AppCatalog catalog;
-        private final GlassTheme theme;
         private final TextView cityView;
         private final TextView tempView;
         private final TextView condView;
@@ -72,10 +74,9 @@ final class GlassWidgets {
         private final TextView fallbackView;
         private final LinearLayout dataBox;
 
-        WeatherWidgetView(Context c, GlassTheme theme, AppCatalog catalog) {
+        WeatherWidgetView(Context c, GlassTheme theme, AppCatalog catalog, PromptHost promptHost) {
             super(c);
             this.catalog = catalog;
-            this.theme = theme;
             setOrientation(VERTICAL);
             setGravity(Gravity.CENTER);
             setBackground(theme.weatherWidgetDrawable(this, 26));
@@ -137,35 +138,24 @@ final class GlassWidgets {
             GlassTheme.attachSpringFeedback(this);
             setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                promptCity(c);
+                if (promptHost != null) {
+                    promptHost.showTextPrompt(
+                            c.getString(R.string.widget_weather_city_prompt),
+                            catalog.weatherCity(),
+                            c.getString(R.string.widget_weather_city_hint),
+                            false,
+                            city -> {
+                                String t = city.trim();
+                                if (!t.isEmpty()) {
+                                    catalog.setWeatherCity(t);
+                                    refreshIfStale(true);
+                                }
+                            });
+                }
             });
 
             renderSnapshot(catalog.cachedWeather());
             refreshIfStale(false);
-        }
-
-        private void promptCity(Context c) {
-            EditText input = new EditText(c);
-            input.setHint(R.string.widget_weather_city_hint);
-            input.setText(catalog.weatherCity());
-            input.setSingleLine(true);
-            LinearLayout wrap = new LinearLayout(c);
-            int pad = theme.dp(20);
-            wrap.setPadding(pad, theme.dp(8), pad, 0);
-            wrap.addView(input, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            new AlertDialog.Builder(c)
-                    .setTitle(R.string.widget_weather_city_prompt)
-                    .setView(wrap)
-                    .setNegativeButton(R.string.cancel, null)
-                    .setPositiveButton(R.string.save, (d, which) -> {
-                        String city = input.getText().toString().trim();
-                        if (!city.isEmpty()) {
-                            catalog.setWeatherCity(city);
-                            refreshIfStale(true);
-                        }
-                    })
-                    .show();
         }
 
         private void renderSnapshot(AppCatalog.WeatherSnapshot snap) {
@@ -336,7 +326,7 @@ final class GlassWidgets {
         private boolean torchOn;
         private String torchCameraId;
 
-        TodayOverviewCardView(Context c, GlassTheme theme, AppCatalog catalog) {
+        TodayOverviewCardView(Context c, GlassTheme theme, AppCatalog catalog, PromptHost promptHost) {
             super(c);
             setOrientation(VERTICAL);
             setBackground(theme.darkWidgetDrawable(this, 28));
@@ -446,24 +436,17 @@ final class GlassWidgets {
             refreshNote.run();
             noteBody.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                EditText input = new EditText(c);
-                input.setText(catalog.quickNote());
-                input.setMinLines(3);
-                input.setGravity(Gravity.TOP | Gravity.START);
-                LinearLayout wrap = new LinearLayout(c);
-                int pad = theme.dp(20);
-                wrap.setPadding(pad, theme.dp(8), pad, 0);
-                wrap.addView(input, new ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                new AlertDialog.Builder(c)
-                        .setTitle(R.string.widget_notes)
-                        .setView(wrap)
-                        .setNegativeButton(R.string.cancel, null)
-                        .setPositiveButton(R.string.save, (d, w) -> {
-                            catalog.setQuickNote(input.getText().toString());
-                            refreshNote.run();
-                        })
-                        .show();
+                if (promptHost != null) {
+                    promptHost.showTextPrompt(
+                            c.getString(R.string.widget_notes),
+                            catalog.quickNote(),
+                            c.getString(R.string.widget_notes_placeholder),
+                            true,
+                            text -> {
+                                catalog.setQuickNote(text);
+                                refreshNote.run();
+                            });
+                }
             });
 
             refresh();

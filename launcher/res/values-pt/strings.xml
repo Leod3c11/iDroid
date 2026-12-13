@@ -75,6 +75,7 @@
     <string name="settings_icon_dark">Escuro</string>
     <string name="settings_icon_clear">Vidro Cristalino</string>
     <string name="settings_icon_tinted">Tintado</string>
+    <string name="settings_icon_tint">Cor da Tonalidade</string>
     <string name="settings_wallpaper_theme">Papel de Parede</string>
     <string name="settings_wp_midnight">Seda Noturna</string>
     <string name="settings_wp_ocean">Oceano Profundo</string>
