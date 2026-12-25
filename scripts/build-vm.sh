@@ -36,7 +36,7 @@ rm -rf "$WORK" "$OUT"
 mkdir -p "$WORK" "$OUT"
 
 apk add --no-cache \
-  build-base ninja meson python3 py3-pip pkgconf perl bash flex bison curl tar xz gzip \
+  build-base git ninja meson python3 py3-pip pkgconf perl bash flex bison curl tar xz gzip \
   linux-headers \
   glib-dev glib-static \
   pixman-dev pixman-static \
