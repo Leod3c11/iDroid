@@ -10,7 +10,6 @@ import android.os.Bundle;
 import android.widget.Toast;
 
 import java.util.ArrayList;
-import java.util.Locale;
 
 /**
  * An IPA file shared to iDroid (ACTION_SEND, SEND_MULTIPLE) or opened with it (ACTION_VIEW),
@@ -37,11 +36,7 @@ public final class InstallActivity extends Activity {
         if (request != PICK_IPA || result != RESULT_OK) return;
         ArrayList<Uri> selected = new ArrayList<>();
         if (data != null && data.getClipData() != null) {
-            ClipData clip = data.getClipData();
-            for (int i = 0; i < clip.getItemCount(); ++i) {
-                Uri uri = clip.getItemAt(i).getUri();
-                if (uri != null && "content".equals(uri.getScheme()) && !selected.contains(uri)) selected.add(uri);
-            }
+            selected = SharedFiles.clipFiles(data.getClipData(), false);
         } else if (data != null && data.getData() != null && "content".equals(data.getData().getScheme())) {
             selected.add(data.getData());
         }
@@ -63,6 +58,11 @@ public final class InstallActivity extends Activity {
     }
 
     @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(AppLanguage.wrap(base));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         finish();
@@ -76,10 +76,10 @@ public final class InstallActivity extends Activity {
             return;
         }
         ClipData clip = null;
-        for (Uri u : files(getIntent())) {
+        for (Uri u : SharedFiles.files(getIntent())) {
             String name = Installer.displayName(this, u);
             // A provider that does not say the name: the contents decide (Installer).
-            if (name != null && !name.toLowerCase(Locale.ROOT).endsWith(".ipa")) {
+            if (name != null && !InstallJobs.packageName(name)) {
                 Toast.makeText(this, getString(R.string.ipa_not_ipa, name), Toast.LENGTH_LONG).show();
                 continue;
             }
@@ -101,18 +101,4 @@ public final class InstallActivity extends Activity {
         }
     }
 
-    private static ArrayList<Uri> files(Intent intent) {
-        ArrayList<Uri> out = new ArrayList<>();
-        String action = intent == null ? null : intent.getAction();
-        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
-            out.add(intent.getData());
-        } else if (Intent.ACTION_SEND.equals(action)) {
-            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if (u != null) out.add(u);
-        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
-            ArrayList<Uri> us = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if (us != null) out.addAll(us);
-        }
-        return out;
-    }
 }

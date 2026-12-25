@@ -5,8 +5,9 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
-static UILabel *label;
-static void startClipboard(void) {
+// A scene can reconnect while the process still owns the clipboard pipes.
+static __weak UILabel *label;
+static void serveClipboard(void) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     char in[PATH_MAX], out[PATH_MAX];
     __attribute__((objc_precise_lifetime)) NSString *directory = NSHomeDirectory();
@@ -74,44 +75,8 @@ static void startClipboard(void) {
   });
 }
 
-@interface ClipSceneDelegate : UIResponder <UIWindowSceneDelegate>
-@property(nonatomic,strong) UIWindow *window;
-@end
-@implementation ClipSceneDelegate
-- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
-  if (![scene isKindOfClass:UIWindowScene.class]) return;
-  UIWindowScene *windowScene = (UIWindowScene *)scene;
-  self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
-  UIViewController *vc = [UIViewController new];
-  vc.view.backgroundColor = UIColor.systemBackgroundColor;
-  label = [[UILabel alloc] initWithFrame:vc.view.bounds];
-  label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-  label.textAlignment = NSTextAlignmentCenter;
-  label.font = [UIFont systemFontOfSize:26 weight:UIFontWeightSemibold];
-  label.text = @"iDroid Clip";
-  [vc.view addSubview:label];
-  self.window.rootViewController = vc;
-  [self.window makeKeyAndVisible];
+void startClipboard(UILabel *statusLabel) {
+  label = statusLabel;
   static dispatch_once_t once;
-  dispatch_once(&once, ^{ startClipboard(); });
-}
-@end
-
-@interface ClipDelegate : UIResponder <UIApplicationDelegate>
-@end
-@implementation ClipDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-  return YES;
-}
-- (UISceneConfiguration *)application:(UIApplication *)application
-    configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
-                                   options:(UISceneConnectionOptions *)options {
-  UISceneConfiguration *config = [[UISceneConfiguration alloc] initWithName:@"Default Configuration"
-                                                               sessionRole:connectingSceneSession.role];
-  config.delegateClass = ClipSceneDelegate.class;
-  return config;
-}
-@end
-int main(int argc, char **argv) {
-  @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(ClipDelegate.class)); }
+  dispatch_once(&once, ^{ serveClipboard(); });
 }

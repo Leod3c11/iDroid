@@ -97,7 +97,7 @@ final class SystemBackup {
         }
         try {
             // Stop iOS cleanly so SQLite / LaunchServices / Data files are consistent on disk.
-            Kernel.shutdown();
+            Kernel.shutdown(c);
             List<FileEntry> entries = new ArrayList<>();
             long[] totalBytes = new long[] {0L};
             scanRoot(root, "root", entries, totalBytes, cancelled);
@@ -167,7 +167,7 @@ final class SystemBackup {
         File staging = new File(home, "root.import");
         File old = new File(home, "root.old");
         try {
-            Kernel.shutdown();
+            Kernel.shutdown(c);
             deleteTree(staging);
             if (!staging.mkdirs()) throw new IOException("Cannot create staging directory " + staging);
 
