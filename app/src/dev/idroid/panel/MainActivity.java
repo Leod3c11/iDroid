@@ -398,6 +398,23 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
+        if (savedInstanceState == null && !(this instanceof WatchActivity)
+                && OsHubPrefs.isPlainLauncherIntent(getIntent())) {
+            if (!OsHubPrefs.autoBootLast(this)) {
+                startActivity(new android.content.Intent(this, OsHubActivity.class));
+                finish();
+                return;
+            }
+            if (OsHubPrefs.KIND_VM.equals(OsHubPrefs.lastKind(this))) {
+                VmProfile lastVm = VmStore.find(this, OsHubPrefs.lastId(this));
+                if (lastVm != null && VmAccel.probe(this).qemuAvailable) {
+                    startActivity(new android.content.Intent(this, VmActivity.class)
+                            .putExtra(VmActivity.EXTRA_VM_ID, lastVm.id));
+                    finish();
+                    return;
+                }
+            }
+        }
         visible = self;
         if (!Device.current(this).wifiBridge()) WifiLink.stop();
         if (Setup.needed(this)) {  // a device not set up yet: the guide first

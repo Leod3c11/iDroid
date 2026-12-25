@@ -990,6 +990,12 @@ public final class SettingsActivity extends Activity {
                 blue = grey, cyan = grey, orange = grey;
 
         // DEVICE
+        indexSetting(R.string.hub_title,
+                "os hub android rom img qemu linux vm multi os central sistemas trocar", Page.DEVICE,
+                R.drawable.ic_ui_home_device, grey);
+        indexSetting(R.string.hub_auto_boot,
+                "auto boot hub direct last os abrir direto ultimo sistema", Page.DEVICE,
+                R.drawable.ic_ui_home_device, grey);
         indexSetting(R.string.settings_device,
                 "system device switch ios ipados macos watchos tvos homeview 系统 设备 切换", Page.DEVICE,
                 R.drawable.ic_ui_home_device, grey);
@@ -1583,6 +1589,18 @@ public final class SettingsActivity extends Activity {
 
     private void device() {
         title.setText(R.string.settings_device);
+        LinearLayout hub = group(null);
+        row(hub, getString(R.string.hub_title), getString(R.string.hub_open_detail), v -> {
+            startActivity(new Intent(this, OsHubActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+        });
+        boolean autoBoot = OsHubPrefs.autoBootLast(this);
+        ui.switchRow(hub, getString(R.string.hub_auto_boot),
+                getString(autoBoot ? R.string.hub_auto_boot_on : R.string.hub_auto_boot_off),
+                autoBoot, (button, checked) -> {
+                    OsHubPrefs.setAutoBootLast(this, checked);
+                    button.post(this::render);
+                });
         Device current = Device.current(this);
         LinearLayout g = group(null);
         for (Device d : Device.listed()) {

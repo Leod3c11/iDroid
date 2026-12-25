@@ -139,12 +139,33 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  vm-engine:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: vm-cache
+        with:
+          path: build/vm
+          key: vm-engine-${{ hashFiles('scripts/build-vm.sh') }}
+      - name: Build static ARM64 QEMU and AAVMF UEFI
+        if: steps.vm-cache.outputs.cache-hit != 'true'
+        run: scripts/build-vm.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vm-engine
+          path: build/vm/
+          retention-days: 1
+          if-no-files-found: error
+
   build:
-    needs: [ios-kept, ios]
+    needs: [ios-kept, ios, vm-engine]
     # ios skipped is the kept parts found; without this a skipped need skips this.
     if: >-
       !cancelled() && needs.ios-kept.result == 'success'
       && (needs.ios.result == 'success' || needs.ios.result == 'skipped')
+      && needs.vm-engine.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -175,6 +196,10 @@ jobs:
         with:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: vm-engine
+          path: build/vm
 
       - name: Toolchains
         run: |
@@ -345,10 +370,12 @@ jobs:
             unzip -p build/apk/idroid.apk "assets/$lib" | cmp - "build/guest-stopwatch/$lib"
           done
           unzip -l build/apk/idroid.apk > build/apk-contents.txt
-          for lib in libidroid_vulkan.so libvulkan_freedreno.so libvulkan_panfrost.so; do
+          for lib in libidroid_vulkan.so libvulkan_freedreno.so libvulkan_panfrost.so libqemu_aarch64.so; do
             grep -q "lib/arm64-v8a/$lib\$" build/apk-contents.txt ||
               { echo "::error::APK has no lib/arm64-v8a/$lib"; exit 1; }
           done
+          grep -q "assets/vm/QEMU_EFI.fd.gz\$" build/apk-contents.txt ||
+            { echo "::error::APK has no assets/vm/QEMU_EFI.fd.gz"; exit 1; }
           echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)

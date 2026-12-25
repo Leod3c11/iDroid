@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hub_title">OS Hub</string>
+    <string name="hub_tab_apple">Apple</string>
+    <string name="hub_tab_android">Android ROM</string>
+    <string name="hub_tab_other">Other OS</string>
+    <string name="hub_switch_short">Switch OS</string>
+    <string name="hub_open_detail">Choose between iOS, Android ROM (.img), and other ARM64 operating systems</string>
+    <string name="hub_auto_boot">Open last OS directly</string>
+    <string name="hub_auto_boot_on">Skips the OS Hub at launch and boots the last used OS</string>
+    <string name="hub_auto_boot_off">Shows the tabbed OS Hub every time you open iDroid</string>
+    <string name="hub_apple_section">Apple systems (native ikernel)</string>
+    <string name="hub_apple_installed">Installed · Tap to start</string>
+    <string name="hub_apple_active">Active · Tap to start</string>
+    <string name="hub_apple_not_installed">Not installed · Tap to set up</string>
+    <string name="hub_apple_footer">iOS, iPadOS, macOS, watchOS, and tvOS run natively via ikernel without CPU emulation.</string>
+    <string name="hub_switching">Switching to %1$s…</string>
+
+    <string name="vm_engine_section">Virtualization engine</string>
+    <string name="vm_engine_specs">%1$d host cores · %2$s RAM</string>
+    <string name="vm_accel_missing">QEMU ARM64 binary not bundled in this build</string>
+    <string name="vm_accel_kvm_ready">Hardware KVM (/dev/kvm) active — near-native speed</string>
+    <string name="vm_accel_avf_ready">Android pKVM / AVF available — hardware acceleration ready</string>
+    <string name="vm_accel_avf_restricted">Hardware pKVM detected (restricted to system apps) — running rootless QEMU ARM64 MTTCG</string>
+    <string name="vm_accel_kvm_denied">/dev/kvm present but restricted without root — running QEMU ARM64 MTTCG</string>
+    <string name="vm_accel_tcg_only">Running rootless QEMU ARM64 MTTCG (software CPU acceleration)</string>
+
+    <string name="vm_android_section">Android ROM images</string>
+    <string name="vm_android_import">Import Android ROM (.img / .zip / .gz)</string>
+    <string name="vm_android_import_detail">Automatically unsparses Android sparse .img files, extracts boot.img from ROM zips, and creates userdata.img</string>
+    <string name="vm_android_empty">No Android ROM imported yet. Pick a GSI system.img, full ARM64 disk .img, or ROM .zip to get started.</string>
+    <string name="vm_android_footer">Full disk images boot via UEFI automatically. Standalone GSI system.img partitions require attaching a compatible ARM64 boot.img or kernel in the ROM options.</string>
+
+    <string name="vm_other_section">Linux &amp; ARM64 virtual machines</string>
+    <string name="vm_other_import">Import OS image (.img / .qcow2 / .iso / .gz)</string>
+    <string name="vm_other_import_detail">Boot Ubuntu, Debian, Alpine, PostmarketOS, or any ARM64 disk image via UEFI or direct kernel</string>
+    <string name="vm_other_create_blank">Create blank 8 GB virtual disk</string>
+    <string name="vm_other_create_blank_detail">Create a new VM with an empty sparse disk so you can attach an ARM64 installer ISO</string>
+    <string name="vm_other_empty">No virtual machines yet. Import an ARM64 .img, .qcow2, or .iso file.</string>
+    <string name="vm_other_footer">UEFI (EDK2 AAVMF) is built in for standard ARM64 Linux installers and disk images.</string>
+
+    <string name="vm_import_copying">Copying image…</string>
+    <string name="vm_import_decompressing">Decompressing image…</string>
+    <string name="vm_import_failed">Import failed: %1$s</string>
+    <string name="vm_import_done">Imported %1$s (%2$s)</string>
+    <string name="vm_need_kernel_hint">Detected standalone ext4 partition. Attach a boot.img or ARM64 kernel before starting, or switch boot mode to UEFI if this is a full disk image.</string>
+
+    <string name="vm_action_start">Start OS</string>
+    <string name="vm_action_boot_img">Attach boot.img or kernel</string>
+    <string name="vm_action_initrd">Attach ramdisk / initrd</string>
+    <string name="vm_action_iso">Attach installer ISO</string>
+    <string name="vm_action_ram">Memory (RAM): %1$d MB</string>
+    <string name="vm_action_cpus">CPU cores: %1$d</string>
+    <string name="vm_action_resolution">Display: %1$dx%2$d</string>
+    <string name="vm_action_boot_mode">Boot mode: %1$s</string>
+    <string name="vm_action_accel">Acceleration: %1$s</string>
+    <string name="vm_action_cmdline">Edit kernel command line</string>
+    <string name="vm_action_rename">Rename</string>
+    <string name="vm_action_delete">Delete VM and disk files</string>
+    <string name="vm_delete_confirm">Delete “%1$s” and all of its imported disk images?</string>
+    <string name="vm_boot_uefi">UEFI (AAVMF)</string>
+    <string name="vm_boot_kernel">Direct kernel</string>
+    <string name="vm_accel_auto">Auto (KVM if available, else TCG)</string>
+    <string name="vm_accel_kvm">Force KVM</string>
+    <string name="vm_accel_tcg">Force QEMU TCG</string>
+    <string name="vm_profile_meta">%1$s · %2$d MB RAM · %3$d vCPU · %4$s</string>
+
+    <string name="vm_not_found">Virtual machine profile not found.</string>
+    <string name="vm_starting">Starting %1$s…</string>
+    <string name="vm_connecting">Connecting display (%1$s)…</string>
+    <string name="vm_start_failed">Failed to start VM: %1$s</string>
+    <string name="vm_exited">VM stopped (exit %1$d). Tap Console to inspect logs.</string>
+    <string name="vm_disconnected">Display disconnected: %1$s</string>
+    <string name="vm_stopped">VM display stopped.</string>
+    <string name="vm_btn_kbd">Keyboard</string>
+    <string name="vm_btn_keys">Keys</string>
+    <string name="vm_btn_console">Console</string>
+    <string name="vm_btn_power">Power</string>
+    <string name="vm_console_empty">No console output yet.</string>
+    <string name="vm_power_acpi">Shut down gracefully</string>
+    <string name="vm_power_reset">Reset VM</string>
+    <string name="vm_power_force">Force power off</string>
+    <string name="vm_leave_confirm">Power off this VM and return to the OS Hub?</string>
+</resources>

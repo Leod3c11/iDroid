@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hub_title">Central de Sistemas</string>
+    <string name="hub_tab_apple">Apple</string>
+    <string name="hub_tab_android">ROM Android</string>
+    <string name="hub_tab_other">Outros SOs</string>
+    <string name="hub_switch_short">Trocar SO</string>
+    <string name="hub_open_detail">Escolha entre iOS, ROM Android (.img) e outros sistemas ARM64</string>
+    <string name="hub_auto_boot">Abrir direto no último SO</string>
+    <string name="hub_auto_boot_on">Pula a Central de Sistemas ao abrir e inicia o último sistema usado</string>
+    <string name="hub_auto_boot_off">Mostra as abas da Central de Sistemas sempre que abrir o iDroid</string>
+    <string name="hub_apple_section">Sistemas Apple (ikernel nativo)</string>
+    <string name="hub_apple_installed">Instalado · Toque para iniciar</string>
+    <string name="hub_apple_active">Ativo · Toque para iniciar</string>
+    <string name="hub_apple_not_installed">Não instalado · Toque para configurar</string>
+    <string name="hub_apple_footer">iOS, iPadOS, macOS, watchOS e tvOS rodam nativamente via ikernel sem emulação de CPU.</string>
+    <string name="hub_switching">Alternando para %1$s…</string>
+
+    <string name="vm_engine_section">Motor de virtualização</string>
+    <string name="vm_engine_specs">%1$d núcleos no aparelho · %2$s de RAM</string>
+    <string name="vm_accel_missing">Binário QEMU ARM64 não incluído nesta compilação</string>
+    <string name="vm_accel_kvm_ready">KVM por hardware (/dev/kvm) ativo — velocidade quase nativa</string>
+    <string name="vm_accel_avf_ready">Android pKVM / AVF disponível — aceleração por hardware pronta</string>
+    <string name="vm_accel_avf_restricted">Hardware pKVM detectado (restrito a apps do sistema) — usando QEMU ARM64 MTTCG sem root</string>
+    <string name="vm_accel_kvm_denied">/dev/kvm presente mas restrito sem root — usando QEMU ARM64 MTTCG</string>
+    <string name="vm_accel_tcg_only">Rodando QEMU ARM64 MTTCG sem root (aceleração multithread por software)</string>
+
+    <string name="vm_android_section">Imagens de ROM Android</string>
+    <string name="vm_android_import">Importar ROM Android (.img / .zip / .gz)</string>
+    <string name="vm_android_import_detail">Descompacta automaticamente .img sparse do Android, extrai boot.img de zips e cria userdata.img</string>
+    <string name="vm_android_empty">Nenhuma ROM Android importada ainda. Selecione um system.img (GSI), .img de disco completo ARM64 ou .zip de ROM.</string>
+    <string name="vm_android_footer">Imagens de disco completo iniciam direto por UEFI. Partições GSI system.img isoladas exigem anexar um boot.img ou kernel ARM64 compatível nas opções da ROM.</string>
+
+    <string name="vm_other_section">Linux e máquinas virtuais ARM64</string>
+    <string name="vm_other_import">Importar imagem de SO (.img / .qcow2 / .iso / .gz)</string>
+    <string name="vm_other_import_detail">Inicie Ubuntu, Debian, Alpine, PostmarketOS ou qualquer disco ARM64 por UEFI ou kernel direto</string>
+    <string name="vm_other_create_blank">Criar disco virtual vazio (8 GB)</string>
+    <string name="vm_other_create_blank_detail">Cria uma VM com disco esparso vazio para instalar um sistema a partir de uma ISO ARM64</string>
+    <string name="vm_other_empty">Nenhuma máquina virtual ainda. Importe um arquivo .img, .qcow2 ou .iso ARM64.</string>
+    <string name="vm_other_footer">Firmware UEFI (EDK2 AAVMF) embutido para instaladores e discos Linux ARM64 padrão.</string>
+
+    <string name="vm_import_copying">Copiando imagem…</string>
+    <string name="vm_import_decompressing">Descompactando imagem…</string>
+    <string name="vm_import_failed">Falha ao importar: %1$s</string>
+    <string name="vm_import_done">%1$s importado (%2$s)</string>
+    <string name="vm_need_kernel_hint">Partição ext4 isolada detectada. Anexe um boot.img ou kernel ARM64 antes de iniciar, ou altere o modo de boot para UEFI se for um disco completo.</string>
+
+    <string name="vm_action_start">Iniciar sistema</string>
+    <string name="vm_action_boot_img">Anexar boot.img ou kernel</string>
+    <string name="vm_action_initrd">Anexar ramdisk / initrd</string>
+    <string name="vm_action_iso">Anexar ISO de instalação</string>
+    <string name="vm_action_ram">Memória (RAM): %1$d MB</string>
+    <string name="vm_action_cpus">Núcleos de CPU: %1$d</string>
+    <string name="vm_action_resolution">Tela: %1$dx%2$d</string>
+    <string name="vm_action_boot_mode">Modo de boot: %1$s</string>
+    <string name="vm_action_accel">Aceleração: %1$s</string>
+    <string name="vm_action_cmdline">Editar linha de comando do kernel</string>
+    <string name="vm_action_rename">Renomear</string>
+    <string name="vm_action_delete">Excluir VM e arquivos de disco</string>
+    <string name="vm_delete_confirm">Excluir “%1$s” e todas as suas imagens de disco importadas?</string>
+    <string name="vm_boot_uefi">UEFI (AAVMF)</string>
+    <string name="vm_boot_kernel">Kernel direto</string>
+    <string name="vm_accel_auto">Automático (KVM se disponível, senão TCG)</string>
+    <string name="vm_accel_kvm">Forçar KVM</string>
+    <string name="vm_accel_tcg">Forçar QEMU TCG</string>
+    <string name="vm_profile_meta">%1$s · %2$d MB RAM · %3$d vCPU · %4$s</string>
+
+    <string name="vm_not_found">Perfil de máquina virtual não encontrado.</string>
+    <string name="vm_starting">Iniciando %1$s…</string>
+    <string name="vm_connecting">Conectando vídeo (%1$s)…</string>
+    <string name="vm_start_failed">Falha ao iniciar VM: %1$s</string>
+    <string name="vm_exited">VM encerrada (código %1$d). Toque em Console para ver os logs.</string>
+    <string name="vm_disconnected">Vídeo desconectado: %1$s</string>
+    <string name="vm_stopped">Vídeo da VM parado.</string>
+    <string name="vm_btn_kbd">Teclado</string>
+    <string name="vm_btn_keys">Teclas</string>
+    <string name="vm_btn_console">Console</string>
+    <string name="vm_btn_power">Energia</string>
+    <string name="vm_console_empty">Nenhuma saída de console ainda.</string>
+    <string name="vm_power_acpi">Desligar normalmente</string>
+    <string name="vm_power_reset">Reiniciar VM</string>
+    <string name="vm_power_force">Forçar desligamento</string>
+    <string name="vm_leave_confirm">Desligar esta VM e voltar para a Central de Sistemas?</string>
+</resources>

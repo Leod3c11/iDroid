@@ -281,6 +281,17 @@ if [ -f build/guest-installer/androidbridge/AndroidBridge ]; then
   cp build/guest-installer/androidbridge/AndroidBridge "$O/assets/androidbridge/"
   (cd "$O" && zip -q -r base.apk assets/androidbridge)
 fi
+if [ -f build/vm/libqemu_aarch64.so ] && [ -f build/vm/QEMU_EFI.fd.gz ]; then
+  cp build/vm/libqemu_aarch64.so "$O/lib/arm64-v8a/libqemu_aarch64.so"
+  mkdir -p "$O/assets/vm"
+  cp build/vm/QEMU_EFI.fd.gz "$O/assets/vm/QEMU_EFI.fd.gz"
+  (cd "$O" && zip -q base.apk lib/arm64-v8a/libqemu_aarch64.so assets/vm/QEMU_EFI.fd.gz)
+  if [ -f build/vm/LICENSES.txt ]; then
+    mkdir -p "$O/assets"
+    cat build/vm/LICENSES.txt >> "$O/assets/NOTICES.txt"
+    (cd "$O" && zip -q base.apk assets/NOTICES.txt)
+  fi
+fi
 # The app's own license, for the settings' license page.
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
 (cd "$O" && zip -q base.apk assets/LICENSE)

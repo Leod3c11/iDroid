@@ -212,6 +212,12 @@ final class GuestQuickActions {
             button(companion, R.drawable.nav_remote, R.string.companion_remote,
                     () -> CompanionRemote.show(activity, Device.WATCH));
         }
+        LinearLayout hubRow = row(box);
+        button(hubRow, R.drawable.ic_ui_home_device, R.string.hub_title, () -> {
+            activity.unpinIfPinned();
+            activity.startActivity(new Intent(activity, OsHubActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+        });
         LinearLayout bottom = row(box);
         button(bottom, R.drawable.nav_switch, R.string.nav_switch, () -> {
             activity.unpinIfPinned();

@@ -118,6 +118,20 @@
             android:exported="false"
             android:theme="@style/Theme.Idroid"
             android:screenOrientation="portrait" />
+        <activity
+            android:name=".OsHubActivity"
+            android:exported="false"
+            android:label="@string/hub_title"
+            android:theme="@style/Theme.Idroid"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".VmActivity"
+            android:exported="false"
+            android:theme="@style/Panel"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|keyboard|navigation" />
         <provider
             android:name=".WatchSettings"
             android:authorities="dev.idroid.panel.watchsettings"
