@@ -116,7 +116,7 @@ cd build
   --disable-pie \
   --disable-plugins \
   --extra-cflags="-O2" \
-  --extra-ldflags="-static -Wl,-z,max-page-size=16384"
+  --extra-ldflags="-static -no-pie -Wl,-z,max-page-size=16384"
 
 ninja -j "$JOBS" qemu-system-aarch64
 strip --strip-all qemu-system-aarch64
